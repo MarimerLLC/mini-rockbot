@@ -151,7 +151,18 @@ internal sealed partial class TaskOperations
                     CurrentCall.Value = null;
                 }
                 if (await Task.WhenAny(call, scope.Parked.Task) == call)
-                    return await answered(await call);
+                {
+                    try
+                    {
+                        return await answered(await call);
+                    }
+                    finally
+                    {
+                        // A question that failed on the way may have left the call recorded: it ended here.
+                        if (scope.Call is { } recorded)
+                            await DropCallAsync(recorded);
+                    }
+                }
             }
 
             parked = true;
@@ -166,6 +177,22 @@ internal sealed partial class TaskOperations
         {
             if (!parked)
                 timeout.Dispose();
+        }
+    }
+
+    /// <summary>A recorded call that answered its caller directly after all: ended, with nothing to deliver.</summary>
+    private async Task DropCallAsync(Operation call)
+    {
+        _running.TryRemove(call.Id, out _);
+        try
+        {
+            if (await store.EndAsync(call.Id, OperationStatus.Completed, "it answered its caller directly", null, false, time.GetUtcNow(), CancellationToken.None))
+                await store.MarkDeliveredAsync(call.Id, CancellationToken.None);
+            await EndQuestionsOfAsync(call.Id);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning("Could not close operation {Id}: {Error}", call.Id, ex.Message);
         }
     }
 
@@ -259,10 +286,21 @@ internal sealed partial class TaskOperations
                     _running[call.Id] = new Running(call, scope.Timeout);
                     scope.Call = call;
                 }
-                scope.Pause(time.GetUtcNow());
-                question = await AddQuestionAsync(scope.Call, key: "", request);
+                // The waiter exists before anyone hears of the question, so no answer can miss it.
+                var id = OperationStore.NewId();
                 waiter = new TaskCompletionSource<ElicitResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _waiting[question.Id] = waiter;
+                _waiting[id] = waiter;
+                try
+                {
+                    question = await AddQuestionAsync(scope.Call, key: "", request, id);
+                }
+                catch
+                {
+                    _waiting.TryRemove(id, out _);
+                    throw;
+                }
+                // Only a recorded question stops the timeout; the finally below starts it again.
+                scope.Pause(time.GetUtcNow());
             }
             finally
             {
@@ -317,10 +355,10 @@ internal sealed partial class TaskOperations
     private static bool IsUrlMode(ElicitRequestParams request) => string.Equals(request.Mode, "url", StringComparison.Ordinal);
 
     /// <summary>Records a question (write-ahead), then tells the user and the session.</summary>
-    private async Task<Operation> AddQuestionAsync(Operation call, string key, ElicitRequestParams request)
+    private async Task<Operation> AddQuestionAsync(Operation call, string key, ElicitRequestParams request, string? id = null)
     {
         var now = time.GetUtcNow();
-        var question = new Operation(OperationStore.NewId(), OperationKinds.Question, OperationStatus.Running, call.Server, call.Tool, key,
+        var question = new Operation(id ?? OperationStore.NewId(), OperationKinds.Question, OperationStatus.Running, call.Server, call.Tool, key,
             JsonSerializer.Serialize(request, McpJsonUtilities.DefaultOptions), call.Session, call.Run, call.Caller, now,
             now + TimeSpan.FromHours(QuestionHours), null, null, null, null, false, false, Parent: call.Id);
         await store.AddAsync(question, CancellationToken.None);
@@ -420,7 +458,8 @@ internal sealed partial class TaskOperations
             var checkedAnswer = McpElicitationSchemaValidator.Validate(form.RequestedSchema, answer.Content);
             if (!checkedAnswer.IsValid)
                 return Results.Problem($"The answer doesn't fit the question: {string.Join("; ", checkedAnswer.Errors)}.", statusCode: StatusCodes.Status400BadRequest);
-            if (checkedAnswer.Content.Count == 0)
+            // Lesson 34: accepting a form with fields but no values is a decline. A form with no fields is a confirmation.
+            if (checkedAnswer.Content.Count == 0 && form.RequestedSchema?.Properties is { Count: > 0 })
                 return Results.Problem("An answer with nothing in it is a decline: give a value, or decline.", statusCode: StatusCodes.Status400BadRequest);
             result.Content = new Dictionary<string, JsonElement>(checkedAnswer.Content);
         }
@@ -482,6 +521,11 @@ internal sealed partial class TaskOperations
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             logger.LogWarning("Answering question {Id} on {Server} failed: {Error}", question.Id, call.Server, ex.Message);
+            if (await store.GetAsync(call.Id, CancellationToken.None) is not { IsRunning: true })
+            {
+                await EndQuestionAsync(question, OperationStatus.Lost, "its call ended");
+                return Results.Problem($"{question.Id}'s call has ended; the answer has nowhere to go.", statusCode: StatusCodes.Status409Conflict);
+            }
             return Results.Problem($"MCP server {call.Server} couldn't be given the answer ({ex.Message}); try again shortly.",
                 statusCode: StatusCodes.Status502BadGateway);
         }

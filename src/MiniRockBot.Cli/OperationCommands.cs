@@ -7,6 +7,9 @@ using Spectre.Console.Cli;
 /// <summary>Lists operations: calls running in the background on MCP servers.</summary>
 internal sealed class OperationsCommand : AsyncCommand<OperationsCommand.Settings>
 {
+    /// <summary>The time, with the date when it isn't today (a question lapses a day later).</summary>
+    private static string Deadline(DateTimeOffset at) => at.Date == DateTime.Today ? $"{at:HH:mm}" : $"{at:yyyy-MM-dd HH:mm}";
+
     public sealed class Settings : HostSettings
     {
         [CommandOption("--all"), Description("Show recent operations that ended too, not only running ones.")]
@@ -31,7 +34,7 @@ internal sealed class OperationsCommand : AsyncCommand<OperationsCommand.Setting
                 var when = DateTimeOffset.Parse((string)op["created"]!).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
                 var status = (string?)op["status"] ?? "";
                 var detail = status == "running"
-                    ? $"started {when}, deadline {DateTimeOffset.Parse((string)op["deadline"]!).ToLocalTime():HH:mm}"
+                    ? $"started {when}, deadline {Deadline(DateTimeOffset.Parse((string)op["deadline"]!).ToLocalTime())}"
                     : $"started {when}{((string?)op["reason"] is { } reason ? $"; {reason}" : "")}";
                 var what = (string?)op["kind"] != "question" ? $"{op["server"]}/{op["tool"]}"
                     : (string?)op["server"] is { Length: > 0 } server ? $"question from {server}/{op["tool"]}" : "question from the agent";

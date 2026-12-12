@@ -101,7 +101,9 @@ internal sealed class AnswerCommand : AsyncCommand<AnswerCommand.Settings>
                 }
                 else if (isRequired)
                 {
-                    AnsiConsole.MarkupLine($"[red]{Markup.Escape(name)} is required: give it with --set {Markup.Escape(name)}=VALUE.[/]");
+                    AnsiConsole.MarkupLine(agents
+                        ? "[red]An answer is required: give it with --text, or --decline.[/]"
+                        : $"[red]{Markup.Escape(name)} is required: give it with --set {Markup.Escape(name)}=VALUE.[/]");
                     return null;
                 }
             }

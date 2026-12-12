@@ -157,6 +157,30 @@ public sealed class QuestionTests
     }
 
     [TestMethod]
+    public async Task AQuestionWithNoFields_IsAConfirmation_AcceptedWithNothingInIt()
+    {
+        await StartBridgeAsync();
+        var started = await CallAsync("confirm");
+        var id = await QuestionAsync("Go ahead?");
+
+        using (var answer = await AnswerAsync(id, new { action = "accept" }))
+            Assert.AreEqual(HttpStatusCode.OK, answer.StatusCode, await answer.Content.ReadAsStringAsync());
+        StringAssert.Contains((await EventAsync(TaskOperations.EventKind, started.Operation!)).Text, "confirmation: accept");
+    }
+
+    [TestMethod]
+    public async Task TheResultSays_WhatTheUserWasAsked()
+    {
+        await StartBridgeAsync();
+        var started = await CallAsync("survey", new { topic = "frogs" });
+        var id = await QuestionAsync("Which year of frogs?");
+        using (var answer = await AnswerAsync(id, new { action = "accept", content = new { year = 1971 } }))
+            Assert.AreEqual(HttpStatusCode.OK, answer.StatusCode);
+
+        StringAssert.Contains((await EventAsync(TaskOperations.EventKind, started.Operation!)).Text, $"it asked the user: {id} answered");
+    }
+
+    [TestMethod]
     public async Task ATasksQuestion_OutlivesABridgeRestart()
     {
         await StartBridgeAsync();
