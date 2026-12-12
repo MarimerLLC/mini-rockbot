@@ -38,28 +38,42 @@ internal sealed class TaskOperations(
 
     private sealed class Running(Operation op, CancellationTokenSource cts)
     {
+        private readonly Lock _gate = new();
+
         public Operation Op { get; } = op;
         public CancellationTokenSource Cts { get; } = cts;
         public string? CancelReason { get; private set; }
         public bool ByOwner { get; private set; }
 
+        /// <summary>The owner now: a handover moves it.</summary>
+        public string? Session { get; set; } = op.Session;
+
         /// <summary>False when it was being cancelled already.</summary>
         public bool Cancel(string reason, bool byOwner)
         {
-            lock (this)
+            lock (_gate)
             {
                 if (CancelReason is not null)
                     return false;
                 CancelReason = reason;
                 ByOwner = byOwner;
             }
-            Cts.Cancel();
+            try
+            {
+                Cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // It ended meanwhile; the ending it recorded stands.
+            }
             return true;
         }
     }
 
     private readonly ConcurrentDictionary<string, Running> _running = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _delivering = new(1, 1);
+    private readonly Lock _slots = new();
+    private readonly Dictionary<string, int> _starting = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Starts the call as a task. When the server creates one, records it, starts polling it and
@@ -70,17 +84,44 @@ internal sealed class TaskOperations(
         ConnectedServer server, string tool, Dictionary<string, object?> arguments, string session, string? run, string caller,
         CancellationToken ct)
     {
-        var settings = options.CurrentValue;
-        var mine = _running.Values.Count(r => r.Op.Session == session);
-        if (_running.Count >= Math.Max(1, settings.MaxOperations) || mine >= Math.Max(1, settings.MaxOperationsPerSession))
-        {
-            var cap = mine >= Math.Max(1, settings.MaxOperationsPerSession)
-                ? $"this session has {mine} running, the most allowed"
-                : $"{_running.Count} are running, the most the bridge allows";
+        if (ReserveSlot(session) is { } refusal)
             return McpCallResponse.Fail("too-many-operations",
-                $"{server.Name}/{tool} was not started: {cap}. Wait for one to end, or cancel one (`rb ops list`, `rb ops cancel ID`).");
+                $"{server.Name}/{tool} was not started: {refusal}. Wait for one to end, or cancel one (`rb ops list`, `rb ops cancel ID`).");
+        try
+        {
+            return await StartReservedAsync(server, tool, arguments, session, run, caller, ct);
         }
+        finally
+        {
+            lock (_slots)
+            {
+                if (--_starting[session] == 0)
+                    _starting.Remove(session);
+            }
+        }
+    }
 
+    /// <summary>Takes a place under the caps, counting starts in progress; the reason when there is none.</summary>
+    private string? ReserveSlot(string session)
+    {
+        var settings = options.CurrentValue;
+        lock (_slots)
+        {
+            var mine = _running.Values.Count(r => r.Session == session) + _starting.GetValueOrDefault(session);
+            var all = _running.Count + _starting.Values.Sum();
+            if (mine >= Math.Max(1, settings.MaxOperationsPerSession))
+                return $"this session has {mine} running, the most allowed";
+            if (all >= Math.Max(1, settings.MaxOperations))
+                return $"{all} are running, the most the bridge allows";
+            _starting[session] = _starting.GetValueOrDefault(session) + 1;
+            return null;
+        }
+    }
+
+    private async Task<McpCallResponse> StartReservedAsync(
+        ConnectedServer server, string tool, Dictionary<string, object?> arguments, string session, string? run, string caller,
+        CancellationToken ct)
+    {
         var started = await server.Client.CallToolAsTaskAsync(new CallToolRequestParams
         {
             Name = tool,
@@ -135,7 +176,11 @@ internal sealed class TaskOperations(
         if (op is null || (session is not null && op.Session != session))
             return Results.Problem($"There is no operation {id}{(session is null ? "" : " in this session")}.", statusCode: StatusCodes.Status404NotFound);
         if (!_running.TryGetValue(id, out var running))
-            return Results.Problem($"{id} has ended already ({op.Status}).", statusCode: StatusCodes.Status409Conflict);
+        {
+            return op.IsRunning
+                ? Results.Problem($"{id} is being taken up again after a restart of the bridge; try again in a moment.", statusCode: StatusCodes.Status409Conflict)
+                : Results.Problem($"{id} has ended already ({op.Status}).", statusCode: StatusCodes.Status409Conflict);
+        }
 
         running.Cancel(session is null ? "the user cancelled it" : "the agent cancelled it", byOwner: session is not null);
         logger.LogInformation("Operation {Id} cancelled by {Who}", id, session is null ? "the user" : $"session {session}");
@@ -147,6 +192,8 @@ internal sealed class TaskOperations(
     public async Task<int> HandOverAsync(string from, string to, CancellationToken ct)
     {
         var moved = await store.HandOverAsync(from, to, ct);
+        foreach (var running in _running.Values.Where(r => r.Session == from))
+            running.Session = to;
         if (moved > 0)
             logger.LogInformation("{Count} operation(s) of session {From} passed to {To}", moved, from, to);
         // An ending that went nowhere before (the run's session had ended) goes to the new owner now.
@@ -218,47 +265,50 @@ internal sealed class TaskOperations(
                     await Task.Delay(delay, time, ct);
                 pollNow = false;
 
-                using var lease = connections.Lease(op.Server);
-                if (lease is null)
-                {
-                    if (!connections.TryGetConfig(op.Server, out _))
-                    {
-                        await EndAsync(running, OperationStatus.Lost, $"its MCP server \"{op.Server}\" is no longer configured");
-                        return;
-                    }
-                    if (++failures >= limit)
-                    {
-                        await EndAsync(running, OperationStatus.Lost, $"its MCP server \"{op.Server}\" couldn't be reached to check on it");
-                        return;
-                    }
-                    delay = Backoff(delay);
-                    continue;
-                }
-
+                // The lease ends before the status is acted on: delivery to the Host can be slow.
                 GetTaskResult status;
-                try
+                using (var lease = connections.Lease(op.Server))
                 {
-                    status = await lease.Server.Client.GetTaskAsync(op.Remote, ct);
-                    failures = 0;
-                }
-                catch (McpProtocolException ex) when (ex.ErrorCode == McpErrorCode.InvalidParams)
-                {
-                    // The server answered and doesn't know the task: it restarted, or kept it only for a time.
-                    await EndAsync(running, OperationStatus.Lost,
-                        "the server no longer has it (it may have restarted, or kept the task only for a limited time)");
-                    return;
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-                {
-                    logger.LogWarning("Polling operation {Id} on {Server} failed ({Failures}/{Limit}): {Error}",
-                        op.Id, op.Server, failures + 1, limit, ex.Message);
-                    if (++failures >= limit)
+                    if (lease is null)
                     {
-                        await EndAsync(running, OperationStatus.Lost, $"its MCP server \"{op.Server}\" kept failing to report on it");
+                        if (!connections.TryGetConfig(op.Server, out _))
+                        {
+                            await EndAsync(running, OperationStatus.Lost, $"its MCP server \"{op.Server}\" is no longer configured");
+                            return;
+                        }
+                        if (++failures >= limit)
+                        {
+                            await EndAsync(running, OperationStatus.Lost, $"its MCP server \"{op.Server}\" couldn't be reached to check on it");
+                            return;
+                        }
+                        delay = Backoff(delay);
+                        continue;
+                    }
+
+                    try
+                    {
+                        status = await lease.Server.Client.GetTaskAsync(op.Remote, ct);
+                        failures = 0;
+                    }
+                    catch (McpProtocolException ex) when (ex.ErrorCode == McpErrorCode.InvalidParams)
+                    {
+                        // The server answered and doesn't know the task: it restarted, or kept it only for a time.
+                        await EndAsync(running, OperationStatus.Lost,
+                            "the server no longer has it (it may have restarted, or kept the task only for a limited time)");
                         return;
                     }
-                    delay = Backoff(delay);
-                    continue;
+                    catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                    {
+                        logger.LogWarning("Polling operation {Id} on {Server} failed ({Failures}/{Limit}): {Error}",
+                            op.Id, op.Server, failures + 1, limit, ex.Message);
+                        if (++failures >= limit)
+                        {
+                            await EndAsync(running, OperationStatus.Lost, $"its MCP server \"{op.Server}\" kept failing to report on it");
+                            return;
+                        }
+                        delay = Backoff(delay);
+                        continue;
+                    }
                 }
 
                 if (status.PollIntervalMs is { } suggested && suggested != pollMs)
@@ -426,6 +476,11 @@ internal sealed class TaskOperations(
 }
 
 /// <summary>The operations endpoints: the user's (Host token) and a script's own (sandbox token, its session only).</summary>
+/// <remarks>
+/// A script names its session itself, as it does for <c>rb mcp call</c>: the sandbox has one token, so the
+/// session rule keeps a script to its own work but is not a boundary between sessions. Operation ids are
+/// random, and what a script can see of another session's operation is what that session's tools returned.
+/// </remarks>
 public static class OperationEndpoints
 {
     public static IEndpointRouteBuilder MapOperationEndpoints(this IEndpointRouteBuilder app)
