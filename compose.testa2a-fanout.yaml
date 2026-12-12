@@ -3,7 +3,7 @@
 # the scenario is about the fan-out, not approvals.
 services:
   testa2a-analyst:
-    build: { context: ., dockerfile: tools/MiniRockBot.TestA2A/Dockerfile }
+    # The image compose.testa2a.yaml builds.
     image: minirockbot-testa2a:${MINIROCKBOT_IMAGE_TAG:-dev}
     environment:
       TestA2A__Name: analyst
