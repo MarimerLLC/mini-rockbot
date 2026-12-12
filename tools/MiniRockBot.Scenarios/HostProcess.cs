@@ -48,8 +48,8 @@ public sealed class HostProcess(string hostDll, string dataDirectory, IReadOnlyD
 
         var log = _log = new StreamWriter(LogPath, append: true) { AutoFlush = true };
         _process = new Process { StartInfo = start };
-        _process.OutputDataReceived += (_, e) => { if (e.Data is not null) lock (log) log.WriteLine(e.Data); };
-        _process.ErrorDataReceived += (_, e) => { if (e.Data is not null) lock (log) log.WriteLine(e.Data); };
+        _process.OutputDataReceived += (_, e) => Write(log, e.Data);
+        _process.ErrorDataReceived += (_, e) => Write(log, e.Data);
         _process.Start();
         _process.BeginOutputReadLine();
         _process.BeginErrorReadLine();
@@ -67,7 +67,11 @@ public sealed class HostProcess(string hostDll, string dataDirectory, IReadOnlyD
             {
                 using var probe = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 using var response = await _http.GetAsync("/agui/threads/ready-probe/messages", probe.Token);
-                return;
+                // Our host, with our token, knows no such thread. Anything else is not our host.
+                if (response.StatusCode == HttpStatusCode.NotFound && !_process.HasExited)
+                    return;
+                throw new InvalidOperationException(
+                    $"Port {port} answered {(int)response.StatusCode} instead of the host; see {LogPath}.");
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
             {
@@ -83,9 +87,11 @@ public sealed class HostProcess(string hostDll, string dataDirectory, IReadOnlyD
     {
         _http?.Dispose();
         _http = null;
-        if (_process is { HasExited: false })
+        if (_process is not null)
         {
-            _process.Kill(entireProcessTree: true);
+            if (!_process.HasExited)
+                _process.Kill(entireProcessTree: true);
+            // Also after an exit of its own: this waits for the output readers to finish.
             await _process.WaitForExitAsync();
         }
         _process?.Dispose();
@@ -152,14 +158,19 @@ public sealed class HostProcess(string hostDll, string dataDirectory, IReadOnlyD
         return new TurnOutput(reply.ToString().Trim(), calls.Select(c => $"{c.Name} {c.Args}").ToList(), error, stopped);
     }
 
-    /// <summary>Reads the notification channel from the start until it has carried <paramref name="count"/> notifications.</summary>
-    public async Task<List<string>> WaitNotificationsAsync(int count, CancellationToken ct)
+    /// <summary>
+    /// Reads the notification channel from the start until it has carried <paramref name="count"/>
+    /// notifications of <paramref name="kind"/> (any kind when null). Fewer come back if the stream ends.
+    /// </summary>
+    public async Task<List<string>> WaitNotificationsAsync(int count, string? kind, CancellationToken ct)
     {
         var texts = new List<string>();
         using var response = await Http.GetAsync("/agui/notify?after=0", HttpCompletionOption.ResponseHeadersRead, ct);
         response.EnsureSuccessStatusCode();
         await foreach (var e in EventsAsync(response, ct))
         {
+            if (kind is not null && (string?)e["value"]?["kind"] != kind)
+                continue;
             texts.Add((string?)e["value"]?["text"] ?? "");
             if (texts.Count >= count)
                 break;
@@ -188,6 +199,17 @@ public sealed class HostProcess(string hostDll, string dataDirectory, IReadOnlyD
         });
         if (rm is not null)
             await rm.WaitForExitAsync();
+    }
+
+    private static void Write(StreamWriter log, string? line)
+    {
+        if (line is null)
+            return;
+        lock (log)
+        {
+            try { log.WriteLine(line); }
+            catch (ObjectDisposedException) { } // A last line after the log closed is dropped.
+        }
     }
 
     private static int FreePort()

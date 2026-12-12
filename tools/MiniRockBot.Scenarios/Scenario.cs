@@ -28,9 +28,12 @@ public sealed class Scenario
     /// <summary>Checks on the end state, after the last step.</summary>
     public List<Check> Checks { get; set; } = [];
 
-    public static Scenario Load(string path) =>
-        JsonSerializer.Deserialize<Scenario>(File.ReadAllText(path), Json)
-        ?? throw new InvalidDataException($"{path} is empty.");
+    public static async Task<Scenario> LoadAsync(string path)
+    {
+        await using var stream = File.OpenRead(path);
+        return await JsonSerializer.DeserializeAsync<Scenario>(stream, Json)
+            ?? throw new InvalidDataException($"{path} is empty.");
+    }
 
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -63,8 +66,11 @@ public sealed class Step
     /// <summary>Stop the host (killed, as a crash would) and start it again on the same data.</summary>
     public bool Restart { get; set; }
 
-    /// <summary>Wait until the notification channel has carried this many notifications in all.</summary>
+    /// <summary>Wait until the notification channel has carried this many notifications (of <see cref="NotificationKind"/>) in all.</summary>
     public int? WaitNotifications { get; set; }
+
+    /// <summary>Count only notifications from sessions of this kind, such as <c>schedule</c>. Default: any.</summary>
+    public string? NotificationKind { get; set; }
 
     public int TimeoutSeconds { get; set; } = 900;
 }
@@ -75,7 +81,7 @@ public sealed class Check
     /// <summary>A regular expression for a workspace path (relative, with <c>/</c>); some matching file must match <see cref="Contains"/>.</summary>
     public string? File { get; set; }
 
-    /// <summary>A regular expression the content must match. For a session check, matched against its tool calls.</summary>
+    /// <summary>A regular expression the content must match. For a session check, one of its tool calls (<c>name arguments</c>) must match.</summary>
     public string? Contains { get; set; }
 
     /// <summary>At least one message was compacted.</summary>

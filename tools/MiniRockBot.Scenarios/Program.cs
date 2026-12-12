@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 using MiniRockBot.Scenarios;
@@ -45,13 +46,33 @@ internal sealed class RunCommand : AsyncCommand<RunCommand.Settings>
         var files = settings.Scenarios.Length > 0
             ? settings.Scenarios.Select(Path.GetFullPath).ToArray()
             : Directory.GetFiles(Path.Combine(root, "scenarios"), "*.json").Order().ToArray();
-        var outDir = Path.Combine(Path.GetFullPath(settings.Out ?? Path.Combine(root, "scenario-results")),
-            $"{DateTime.Now:yyyyMMdd-HHmmss}-{settings.Model}");
 
-        var results = new List<ScenarioResult>();
+        // Load them all first: a bad file stops the run before any model call is paid for.
+        var scenarios = new List<(string File, Scenario Scenario)>();
         foreach (var file in files)
         {
-            var scenario = Scenario.Load(file);
+            try
+            {
+                scenarios.Add((file, await Scenario.LoadAsync(file)));
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException or UnauthorizedAccessException)
+            {
+                AnsiConsole.MarkupLine($"[red]{Markup.Escape(file)}: {Markup.Escape(ex.Message)}[/]");
+                return 2;
+            }
+        }
+        if (scenarios.Count == 0)
+        {
+            AnsiConsole.MarkupLine("[red]No scenarios to run.[/]");
+            return 2;
+        }
+
+        var outDir = Path.Combine(Path.GetFullPath(settings.Out ?? Path.Combine(root, "scenario-results")),
+            $"{DateTime.Now:yyyyMMdd-HHmmss}-{settings.Model}");
+        Directory.CreateDirectory(outDir);
+        var results = new List<ScenarioResult>();
+        foreach (var (file, scenario) in scenarios)
+        {
             AnsiConsole.MarkupLine($"[bold]Item {scenario.Item}: {Markup.Escape(scenario.Name)}[/] on {Markup.Escape(settings.Model)}");
             var dir = Path.Combine(outDir, Path.GetFileNameWithoutExtension(file));
             var result = await RunScenarioAsync(scenario, settings.Model, hostDll, dir);
@@ -95,6 +116,12 @@ internal sealed class RunCommand : AsyncCommand<RunCommand.Settings>
                     var result = await RunStepAsync(host, step);
                     steps.Add(result);
                     AnsiConsole.MarkupLine($"  {(result.Passed ? "[green]✓[/]" : "[red]✗[/]")} {Markup.Escape(result.Step)} [grey]{result.Seconds:0}s[/]");
+                    if (result.TimedOut)
+                    {
+                        // Its turn may still be running; a later step on the thread would join it.
+                        AnsiConsole.MarkupLine("  [red]Stopping the scenario after a timeout.[/]");
+                        break;
+                    }
                 }
             }
             catch (Exception ex)
@@ -102,7 +129,8 @@ internal sealed class RunCommand : AsyncCommand<RunCommand.Settings>
                 steps.Add(new StepResult("host", false, Error: ex.Message));
                 AnsiConsole.MarkupLine($"  [red]✗ {Markup.Escape(ex.Message)}[/]");
             }
-            checks.AddRange(scenario.Checks.Where(c => c.File is not null).Select(c => CheckFile(c, workspace)));
+            foreach (var check in scenario.Checks.Where(c => c.File is not null))
+                checks.Add(await CheckFileAsync(check, workspace));
         }
         var wall = clock.Elapsed.TotalSeconds;
 
@@ -113,8 +141,9 @@ internal sealed class RunCommand : AsyncCommand<RunCommand.Settings>
         {
             await using var db = new SqliteConnection($"Data Source={dbPath};Mode=ReadOnly;Pooling=False");
             await db.OpenAsync();
-            checks.AddRange(scenario.Checks.Where(c => c.File is null).Select(c => CheckStore(c, db)));
-            usage = Usage(db);
+            foreach (var check in scenario.Checks.Where(c => c.File is null))
+                checks.Add(await CheckStoreAsync(check, db));
+            usage = await UsageAsync(db);
         }
         else
         {
@@ -129,6 +158,12 @@ internal sealed class RunCommand : AsyncCommand<RunCommand.Settings>
 
     private static async Task<StepResult> RunStepAsync(HostProcess host, Step step)
     {
+        var name = step switch
+        {
+            { Restart: true } => "restart",
+            { WaitNotifications: { } n } => $"wait for {n} {step.NotificationKind ?? "any"} notifications",
+            _ => $"[{step.Thread}] {Shorten(step.Say ?? "")}",
+        };
         var clock = Stopwatch.StartNew();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(step.TimeoutSeconds));
         try
@@ -137,16 +172,17 @@ internal sealed class RunCommand : AsyncCommand<RunCommand.Settings>
             {
                 await host.KillAsync();
                 await host.StartAsync(timeout.Token);
-                return new StepResult("restart", true, Seconds: clock.Elapsed.TotalSeconds);
+                return new StepResult(name, true, Seconds: clock.Elapsed.TotalSeconds);
             }
             if (step.WaitNotifications is { } count)
             {
-                var texts = await host.WaitNotificationsAsync(count, timeout.Token);
-                return new StepResult($"wait for {count} notifications", true, Reply: string.Join("\n---\n", texts),
+                var texts = await host.WaitNotificationsAsync(count, step.NotificationKind, timeout.Token);
+                return new StepResult(name, texts.Count >= count, Reply: string.Join("\n---\n", texts),
+                    Error: texts.Count >= count ? null : $"the stream ended after {texts.Count}",
                     Seconds: clock.Elapsed.TotalSeconds);
             }
 
-            var turn = await host.SayAsync(step.Thread, step.Say!, timeout.Token);
+            var turn = await host.SayAsync(step.Thread, step.Say ?? throw new InvalidDataException("A step needs say, restart or waitNotifications."), timeout.Token);
             var failures = new List<string>();
             if (turn.Error is not null)
                 failures.Add($"error: {turn.Error}");
@@ -158,53 +194,55 @@ internal sealed class RunCommand : AsyncCommand<RunCommand.Settings>
                 failures.Add($"reply matches /{step.Reject}/");
             if (step.ExpectTool is not null && !turn.ToolCalls.Any(c => Regex.IsMatch(c, step.ExpectTool)))
                 failures.Add($"no tool call matches /{step.ExpectTool}/");
-            return new StepResult($"[{step.Thread}] {Shorten(step.Say!)}", failures.Count == 0, turn.Reply, turn.ToolCalls,
+            return new StepResult(name, failures.Count == 0, turn.Reply, turn.ToolCalls,
                 failures.Count == 0 ? null : string.Join("; ", failures), clock.Elapsed.TotalSeconds);
         }
         catch (OperationCanceledException)
         {
-            return new StepResult(step.Say is null ? "wait" : Shorten(step.Say), false,
-                Error: $"timed out after {step.TimeoutSeconds}s", Seconds: clock.Elapsed.TotalSeconds);
+            return new StepResult(name, false, Error: $"timed out after {step.TimeoutSeconds}s",
+                Seconds: clock.Elapsed.TotalSeconds, TimedOut: true);
         }
     }
 
-    private static CheckResult CheckFile(Check check, string workspace)
+    private static async Task<CheckResult> CheckFileAsync(Check check, string workspace)
     {
         var name = $"file /{check.File}/";
-        if (!Directory.Exists(workspace))
-            return new CheckResult(name, false, "no workspace");
         var matches = Directory.EnumerateFiles(workspace, "*", SearchOption.AllDirectories)
             .Select(f => Path.GetRelativePath(workspace, f).Replace('\\', '/'))
             .Where(f => Regex.IsMatch(f, check.File!))
             .ToList();
         if (matches.Count == 0)
             return new CheckResult(name, false, "no such file");
-        var hit = matches.FirstOrDefault(f => check.Contains is null || Regex.IsMatch(File.ReadAllText(Path.Combine(workspace, f)), check.Contains));
-        return hit is null
-            ? new CheckResult(name, false, $"{string.Join(", ", matches)}: no match for /{check.Contains}/")
-            : new CheckResult(name, true, hit);
+        foreach (var match in matches)
+        {
+            if (check.Contains is null || Regex.IsMatch(await File.ReadAllTextAsync(Path.Combine(workspace, match)), check.Contains))
+                return new CheckResult(name, true, match);
+        }
+        return new CheckResult(name, false, $"{string.Join(", ", matches)}: no match for /{check.Contains}/");
     }
 
-    private static CheckResult CheckStore(Check check, SqliteConnection db)
+    private static async Task<CheckResult> CheckStoreAsync(Check check, SqliteConnection db)
     {
         if (check.Compacted)
         {
-            var count = Scalar(db, "SELECT COUNT(*) FROM messages WHERE compacted = 1");
-            return new CheckResult("compacted", count > 0, $"{count} messages compacted");
+            await using var count = db.CreateCommand();
+            count.CommandText = "SELECT COUNT(*) FROM messages WHERE compacted = 1";
+            var compacted = Convert.ToInt64(await count.ExecuteScalarAsync());
+            return new CheckResult("compacted", compacted > 0, $"{compacted} messages compacted");
         }
 
         var kind = check.SessionKind ?? throw new InvalidDataException("A check needs file, compacted or sessionKind.");
         var name = $"{kind} sessions";
         var runs = new List<long>();
-        using (var cmd = db.CreateCommand())
+        await using (var cmd = db.CreateCommand())
         {
             cmd.CommandText = """
                 SELECT SUM(u.output_tokens) FROM usage u JOIN sessions s ON s.id = u.session_id
                 WHERE s.kind = $kind GROUP BY u.run_id ORDER BY MIN(u.id)
                 """;
             cmd.Parameters.AddWithValue("$kind", kind);
-            using var reader = cmd.ExecuteReader();
-            while (reader.Read())
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
                 runs.Add(reader.GetInt64(0));
         }
         var detail = $"{runs.Count} runs, output tokens per run: {string.Join(", ", runs)}";
@@ -214,53 +252,63 @@ internal sealed class RunCommand : AsyncCommand<RunCommand.Settings>
             return new CheckResult(name, false, detail + $" (a run used more than {max})");
         if (check.Contains is not null)
         {
-            using var cmd = db.CreateCommand();
-            cmd.CommandText = """
-                SELECT m.json FROM messages m JOIN sessions s ON s.id = m.session_id
-                WHERE s.kind = $kind AND m.role = 'assistant'
-                """;
-            cmd.Parameters.AddWithValue("$kind", kind);
-            using var reader = cmd.ExecuteReader();
-            var calls = new StringBuilder();
-            while (reader.Read())
-                calls.AppendLine(reader.GetString(0));
-            if (!Regex.IsMatch(calls.ToString(), check.Contains))
+            var calls = await ToolCallsAsync(db, kind);
+            if (!calls.Any(c => Regex.IsMatch(c, check.Contains)))
                 return new CheckResult(name, false, detail + $" (no tool call matches /{check.Contains}/)");
         }
         return new CheckResult(name, true, detail);
     }
 
-    private static UsageTotals Usage(SqliteConnection db)
+    /// <summary>The tool calls in sessions of a kind, as <c>name arguments</c>, from the stored messages.</summary>
+    private static async Task<List<string>> ToolCallsAsync(SqliteConnection db, string kind)
     {
-        using var cmd = db.CreateCommand();
+        await using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            SELECT m.json FROM messages m JOIN sessions s ON s.id = m.session_id
+            WHERE s.kind = $kind AND m.role = 'assistant'
+            """;
+        cmd.Parameters.AddWithValue("$kind", kind);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        var calls = new List<string>();
+        while (await reader.ReadAsync())
+        {
+            foreach (var content in JsonNode.Parse(reader.GetString(0))?["contents"]?.AsArray() ?? [])
+            {
+                if ((string?)content?["$type"] == "functionCall")
+                    calls.Add($"{(string?)content["name"]} {content["arguments"]?.ToJsonString()}");
+            }
+        }
+        return calls;
+    }
+
+    private static async Task<UsageTotals> UsageAsync(SqliteConnection db)
+    {
+        await using var cmd = db.CreateCommand();
         cmd.CommandText = """
             SELECT COUNT(*), TOTAL(input_tokens), TOTAL(cached_input_tokens), TOTAL(cache_write_tokens),
                    TOTAL(output_tokens), TOTAL(cost)
             FROM usage
             """;
-        using var r = cmd.ExecuteReader();
-        r.Read();
+        await using var r = await cmd.ExecuteReaderAsync();
+        await r.ReadAsync();
         return new UsageTotals(r.GetInt64(0), (long)r.GetDouble(1), (long)r.GetDouble(2), (long)r.GetDouble(3),
             (long)r.GetDouble(4), Math.Round(r.GetDouble(5), 4));
     }
 
-    private static long Scalar(SqliteConnection db, string sql)
-    {
-        using var cmd = db.CreateCommand();
-        cmd.CommandText = sql;
-        return Convert.ToInt64(cmd.ExecuteScalar());
-    }
-
+    /// <summary>
+    /// A markdown table for the scorecard. Interventions are not in it: a scripted run has none by
+    /// construction, and one a person stepped into is recorded by hand.
+    /// </summary>
     private static string Summarize(string model, List<ScenarioResult> results)
     {
         var text = new StringBuilder();
-        text.AppendLine($"| Item | Scenario | Model | Result | Model calls | Input | Cached | Output | Cost (USD) | Wall (s) | Interventions |");
-        text.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|");
+        text.AppendLine("| Item | Scenario | Model | Result | Model calls | Input | Cached | Output | Cost (USD) | Wall (s) |");
+        text.AppendLine("|---|---|---|---|---|---|---|---|---|---|");
         foreach (var r in results)
         {
             var u = r.Usage;
             text.AppendLine($"| {r.Item} | {r.Name} | {model} | {(r.Passed ? "pass" : "FAIL")} | {u.ModelCalls} | {u.InputTokens:N0} | " +
-                $"{u.CachedInputTokens:N0} | {u.OutputTokens:N0} | {u.Cost:0.0000} | {r.WallSeconds:0} | 0 |");
+                $"{u.CachedInputTokens:N0} | {u.OutputTokens:N0} | {u.Cost:0.0000} | {r.WallSeconds:0} |");
         }
         return text.ToString();
     }
@@ -280,7 +328,7 @@ internal sealed class RunCommand : AsyncCommand<RunCommand.Settings>
 }
 
 internal sealed record StepResult(string Step, bool Passed, string? Reply = null, IReadOnlyList<string>? ToolCalls = null,
-    string? Error = null, double Seconds = 0);
+    string? Error = null, double Seconds = 0, bool TimedOut = false);
 
 internal sealed record CheckResult(string Check, bool Passed, string Detail);
 
