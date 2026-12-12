@@ -23,7 +23,9 @@ public sealed class Scheduler(KernelStore store, SessionRunner runner, ILogger<S
     public async Task<int> FireDueAsync(CancellationToken ct)
     {
         var now = _time.GetUtcNow();
-        var sessions = await store.FireDueSchedulesAsync(now, s => s.Cron is null ? null : NextFire(s.Cron, s.TimeZone, now), ct);
+        var (sessions, disabled) = await store.FireDueSchedulesAsync(now, s => s.Cron is null ? null : NextFire(s.Cron, s.TimeZone, now), ct);
+        foreach (var (id, error) in disabled)
+            logger.LogError("Schedule {ScheduleId} was disabled: its next fire time could not be computed: {Error}", id, error);
         foreach (var sessionId in sessions)
             runner.Wake(sessionId);
         return sessions.Count;

@@ -85,8 +85,7 @@ public sealed class SessionRunner(KernelStore store, AgentLoop loop, Notifier no
                 var session = await store.GetSessionAsync(sessionId, ct);
                 if (session is not null && (session.OpenRun is not null || await store.HasPendingAsync(sessionId, ct)))
                 {
-                    var result = await loop.RunTurnAsync(sessionId, e => BroadcastAsync(sessionId, e), ct);
-                    await HandOnAsync(session, result, ct);
+                    await loop.RunTurnAsync(sessionId, e => BroadcastAsync(sessionId, e), ct, r => HandOnAsync(session, r));
                     continue;
                 }
 
@@ -118,14 +117,15 @@ public sealed class SessionRunner(KernelStore store, AgentLoop loop, Notifier no
     /// it; a schedule's, or that of a run no user message started, to the notification channel.
     /// A user's own run needs neither: the client that sent the message streams it.
     /// </summary>
-    private async Task HandOnAsync(SessionInfo session, TurnResult result, CancellationToken ct)
+    /// <remarks>Not cancellable: the run is still open, and a hand-on half done is worse than a slow stop.</remarks>
+    private async Task HandOnAsync(SessionInfo session, TurnResult result)
     {
         if (result.Outcome is not { } outcome)
             return;
         if (session.Kind == SessionKinds.Run && session.ParentId is not null)
-            await SubmitAsync(session.ParentId, InputKinds.RunResult, $"Background run {session.Id} finished.\n\n{outcome}", ct);
+            await SubmitAsync(session.ParentId, InputKinds.RunResult, $"Background run {session.Id} finished.\n\n{outcome}", CancellationToken.None);
         else if (session.Kind == SessionKinds.Schedule || !result.InputKinds.Contains(InputKinds.User))
-            await notifier.PublishAsync(session.Id, result.RunId, session.Kind, outcome, ct);
+            await notifier.PublishAsync(session.Id, result.RunId, session.Kind, outcome, CancellationToken.None);
     }
 
     private void Remove(string sessionId)

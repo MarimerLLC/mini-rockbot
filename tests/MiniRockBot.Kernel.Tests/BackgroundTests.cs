@@ -17,7 +17,8 @@ public sealed class BackgroundTests
             .CallTool("c1", "spawn", new() { ["prompt"] = "Work out the answer." })
             .ReplyText("Started it.")
             .ReplyText("The answer is 42.");
-        var child = new ScriptedChatClient().ReplyText("42");
+        // Slower than the parent, so its outcome starts a new parent run instead of joining the first.
+        var child = new ScriptedChatClient { Delay = TimeSpan.FromMilliseconds(500) }.ReplyText("42");
         using var fx = await new KernelFixture(client: new ByKind(parent, child: child), kernelTools: true).InitAsync();
         await fx.Store.GetOrCreateSessionAsync("s1", "user", "test");
         var notified = Listen(fx.Notifier);
@@ -113,6 +114,42 @@ public sealed class BackgroundTests
         StringAssert.Contains(fx.Events.OfType<ToolCallFinished>().Last().Result, $"- {id}: cron '*/30 * * * *', next 2026-12-11 06:30");
         Assert.IsTrue(await fx.Store.CancelScheduleAsync(id));
         Assert.IsFalse(await fx.Store.CancelScheduleAsync(id), "already cancelled");
+    }
+
+    [TestMethod]
+    public async Task AScheduleThatCannotComputeItsNextTime_IsDisabled_AndTheOthersStillFire()
+    {
+        var time = new ManualTime(Morning);
+        using var fx = await new KernelFixture(time: time).InitAsync();
+        await fx.Store.CreateScheduleAsync(new ScheduleInfo("schedule-bad", "schedule-bad", "0 7 * * *", "Nowhere/Zone", "x", Morning, true), "test", null);
+        await fx.Store.CreateScheduleAsync(new ScheduleInfo("schedule-good", "schedule-good", "0 7 * * *", "UTC", "x", Morning, true), "test", null);
+
+        Assert.AreEqual(1, await fx.Scheduler.FireDueAsync(CancellationToken.None));
+
+        var schedules = (await fx.Store.ListSchedulesAsync()).ToDictionary(s => s.Id);
+        Assert.IsFalse(schedules["schedule-bad"].Enabled);
+        Assert.IsTrue(schedules["schedule-good"].Enabled);
+        Assert.IsTrue(await fx.Store.HasPendingAsync("schedule-good"));
+    }
+
+    [TestMethod]
+    public async Task ARunResumedAfterItsFinalAnswer_HandsTheAnswerOnToItsParent()
+    {
+        using var fx = await new KernelFixture().InitAsync();
+        await fx.Store.GetOrCreateSessionAsync("s1", "user", "test");
+        await fx.Store.GetOrCreateSessionAsync("run-1", SessionKinds.Run, "test", "s1");
+        await fx.Store.AppendMessagesAsync("run-1", [new ChatMessage(ChatRole.User, "task"), new ChatMessage(ChatRole.Assistant, "42")]);
+        await fx.Store.SetOpenRunAsync("run-1", "cut-short");
+        await fx.Store.SetOpenRunAsync("s1", null);
+
+        await fx.Runner.StartAsync(CancellationToken.None);
+        await fx.Runner.IdleAsync("run-1");
+        await fx.Runner.IdleAsync("s1");
+
+        // The parent's own run fails (its model has no script), but the event it took is stored.
+        var parent = await fx.Store.GetMessagesAsync("s1");
+        StringAssert.StartsWith(parent.Single().Message.Text, "[Event: run-result]");
+        StringAssert.EndsWith(parent.Single().Message.Text, "42");
     }
 
     private static Task<Notification> Listen(Notifier notifier)

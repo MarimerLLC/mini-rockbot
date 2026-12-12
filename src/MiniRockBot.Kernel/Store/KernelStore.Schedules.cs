@@ -63,9 +63,10 @@ public sealed partial class KernelStore
     /// <summary>
     /// Fires every enabled schedule due at <paramref name="now"/>: queues its prompt in its session
     /// and moves its next fire time, in one transaction, so a fire is neither lost nor repeated.
-    /// Returns the sessions to wake.
+    /// A schedule whose next time cannot be computed is disabled instead, so it cannot block the
+    /// others. Returns the sessions to wake and the schedules disabled.
     /// </summary>
-    public async Task<IReadOnlyList<string>> FireDueSchedulesAsync(
+    public async Task<(IReadOnlyList<string> Sessions, IReadOnlyList<(string Id, string Error)> Disabled)> FireDueSchedulesAsync(
         DateTimeOffset now, Func<ScheduleInfo, DateTimeOffset?> next, CancellationToken ct = default)
     {
         await using var connection = await OpenAsync(ct);
@@ -82,9 +83,21 @@ public sealed partial class KernelStore
             due = await ReadSchedulesAsync(command, ct);
         }
 
+        var disabled = new List<(string Id, string Error)>();
         foreach (var schedule in due)
         {
-            var following = next(schedule);
+            DateTimeOffset? following;
+            try
+            {
+                following = next(schedule);
+            }
+            catch (Exception ex)
+            {
+                disabled.Add((schedule.Id, ex.Message));
+                await Execute(connection, $"UPDATE schedules SET enabled = 0 WHERE id = '{schedule.Id.Replace("'", "''")}';", ct, tx);
+                continue;
+            }
+
             await using var command = connection.CreateCommand();
             command.Transaction = tx;
             command.CommandText = """
@@ -100,7 +113,8 @@ public sealed partial class KernelStore
             await command.ExecuteNonQueryAsync(ct);
         }
         await tx.CommitAsync(ct);
-        return due.Select(s => s.SessionId).Distinct().ToList();
+        var fired = due.Where(s => !disabled.Any(d => d.Id == s.Id)).Select(s => s.SessionId).Distinct().ToList();
+        return (fired, disabled);
     }
 
     public async Task<Notification> AddNotificationAsync(string sessionId, string runId, string kind, string text, CancellationToken ct = default)

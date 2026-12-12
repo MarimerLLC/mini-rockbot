@@ -159,9 +159,11 @@ public static class AgUiEndpoints
                 foreach (var n in missed)
                     last = await WriteNotificationAsync(response, n, ct);
             }
-            await foreach (var n in live.Reader.ReadAllAsync(ct))
+            // A push only says something new was stored: reading from the store keeps the ids in
+            // order even when concurrent publishes are pushed out of order.
+            await foreach (var _ in live.Reader.ReadAllAsync(ct))
             {
-                if (n.Id > last)
+                foreach (var n in await store.GetNotificationsAfterAsync(last, ct: ct))
                     last = await WriteNotificationAsync(response, n, ct);
             }
         }

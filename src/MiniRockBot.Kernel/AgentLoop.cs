@@ -56,7 +56,12 @@ public sealed class AgentLoop
     /// Runs one turn for the session on its pending inputs (or, after a restart, on where the cut
     /// short run left off). Cancelling <paramref name="ct"/> leaves the run open, to resume.
     /// </summary>
-    public async Task<TurnResult> RunTurnAsync(string sessionId, Func<TurnEvent, ValueTask> emit, CancellationToken ct)
+    /// <param name="handOn">
+    /// Receives the run's outcome before the run is closed, so an outcome a restart interrupts is
+    /// handed on again by the resumed run rather than lost.
+    /// </param>
+    public async Task<TurnResult> RunTurnAsync(
+        string sessionId, Func<TurnEvent, ValueTask> emit, CancellationToken ct, Func<TurnResult, Task>? handOn = null)
     {
         var session = await _store.GetSessionAsync(sessionId, ct)
             ?? throw new InvalidOperationException($"No session '{sessionId}'.");
@@ -67,39 +72,10 @@ public sealed class AgentLoop
 
         try
         {
-            await emit(new RunStarted(sessionId, runId));
-            if (await DeliverAsync(sessionId, runId, emit, kinds, ct) == 0 && await FinalAnswerAsync(sessionId, ct) is { } answer)
-            {
-                // A run cut short after its final answer was stored: no model call is left to make,
-                // but the answer is handed on again, since a restart may have come before that.
-                await emit(new RunFinished(sessionId, runId, null));
-                return new TurnResult(runId, kinds, answer, null, null);
-            }
-
-            var model = _models.Find(session.Model);
-            if (model is null)
-            {
-                var error = $"No model is configured with the alias '{session.Model}'.";
-                await emit(new RunFailed(sessionId, runId, error));
-                return new TurnResult(runId, kinds, null, null, error);
-            }
-
-            try
-            {
-                var (reply, stopReason) = await LoopAsync(sessionId, runId, model, emit, kinds, ct);
-                await emit(new RunFinished(sessionId, runId, stopReason));
-                return new TurnResult(runId, kinds, reply, stopReason, null);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Run {RunId} in session {SessionId} failed", runId, sessionId);
-                await emit(new RunFailed(sessionId, runId, ex.Message));
-                return new TurnResult(runId, kinds, null, null, ex.Message);
-            }
+            var result = await RunAsync(session, runId, emit, kinds, ct);
+            if (handOn is not null)
+                await handOn(result);
+            return result;
         }
         finally
         {
@@ -108,6 +84,45 @@ public sealed class AgentLoop
                 await _store.SetOpenRunAsync(sessionId, null, CancellationToken.None);
                 await _mirror.SyncAsync(sessionId, CancellationToken.None);
             }
+        }
+    }
+
+    private async Task<TurnResult> RunAsync(
+        SessionInfo session, string runId, Func<TurnEvent, ValueTask> emit, List<string> kinds, CancellationToken ct)
+    {
+        var sessionId = session.Id;
+        await emit(new RunStarted(sessionId, runId));
+        if (await DeliverAsync(sessionId, runId, emit, kinds, ct) == 0 && await FinalAnswerAsync(sessionId, ct) is { } answer)
+        {
+            // A run cut short after its final answer was stored: no model call is left to make,
+            // but the answer is handed on again, since a restart may have come before that.
+            await emit(new RunFinished(sessionId, runId, null));
+            return new TurnResult(runId, kinds, answer, null, null);
+        }
+
+        var model = _models.Find(session.Model);
+        if (model is null)
+        {
+            var error = $"No model is configured with the alias '{session.Model}'.";
+            await emit(new RunFailed(sessionId, runId, error));
+            return new TurnResult(runId, kinds, null, null, error);
+        }
+
+        try
+        {
+            var (reply, stopReason) = await LoopAsync(sessionId, runId, model, emit, kinds, ct);
+            await emit(new RunFinished(sessionId, runId, stopReason));
+            return new TurnResult(runId, kinds, reply, stopReason, null);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Run {RunId} in session {SessionId} failed", runId, sessionId);
+            await emit(new RunFailed(sessionId, runId, ex.Message));
+            return new TurnResult(runId, kinds, null, null, ex.Message);
         }
     }
 
