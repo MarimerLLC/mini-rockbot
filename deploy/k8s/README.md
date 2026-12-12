@@ -9,8 +9,13 @@ The same three containers as `compose.yaml`, in their own namespace (`minirockbo
 | `bridge` | every key, the OAuth tokens, the operations ledger | the world |
 
 `40-network-policy.yaml` enforces the last column; the cluster's network plugin must enforce
-NetworkPolicy (k3s does). No pod mounts a service-account token. Only the Host is exposed, through
-a tailscale Ingress (`50-ingress.yaml`); every client still needs its access token.
+NetworkPolicy (k3s does). No pod mounts a service-account token. Only the Host is exposed,
+through a tailscale Ingress (`50-ingress.yaml`); every client still needs its access token.
+
+- The Host admits connections from the `tailscale` namespace only. With another ingress
+  controller, change that rule in an overlay.
+- Inbound A2A (`Bridge:Inbound:Port`) is not exposed yet: it needs a Service port and an
+  ingress rule first.
 
 ## 1. Images
 
@@ -34,7 +39,7 @@ are environment variable names; the `minirockbot-*` token values are random stri
 |---|---|
 | `minirockbot-host` | `Host__AccessToken` (your clients'), `Bridge__Token` (= bridge `Bridge__HostToken`), `Sandbox__Token` (= sandbox `Sandbox__Token`); optional `Kernel__DefaultModel`, `Kernel__HomeTimeZone`, `Host__OAuthRedirectUri` (`https://<the ingress host>/mcp-oauth/callback`) |
 | `minirockbot-sandbox` | `Sandbox__Token`, `MINIROCKBOT_BRIDGE_TOKEN` (= bridge `Bridge__SandboxToken`) |
-| `minirockbot-bridge` | `Bridge__HostToken`, `Bridge__SandboxToken`, `Bridge__Models__strong__ApiKey`, `Bridge__Models__local__Endpoint`, `Bridge__Models__local__ApiKey` |
+| `minirockbot-bridge` | `Bridge__HostToken`, `Bridge__SandboxToken`; for each model you use, `Bridge__Models__strong__ApiKey` or `Bridge__Models__local__Endpoint` (and `Bridge__Models__local__ApiKey` if the server wants one) |
 | `minirockbot-bridge-config` | `bridge.json`: servers, agents, push and autonomy rules (template: `config/bridge.example.json`) |
 
 The bridge rereads `bridge.json` when the Secret changes. The kubelet takes a minute or two to
