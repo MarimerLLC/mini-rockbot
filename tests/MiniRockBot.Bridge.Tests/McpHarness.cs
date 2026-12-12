@@ -45,6 +45,9 @@ internal sealed class McpHarness : IAsyncDisposable
     /// <summary>How many of the next tool calls fail with HTTP 500 before reaching the tool, as a broken connection would.</summary>
     public int FailNextCalls;
 
+    /// <summary>When set, tools/list never answers, as a server stuck after initialize would.</summary>
+    public bool StallToolList { get; init; }
+
     public async Task StartAsync(int port = 0)
     {
         // On the command line, so the bridge's appsettings.json (copied beside the tests) can't move the port.
@@ -77,12 +80,17 @@ internal sealed class McpHarness : IAsyncDisposable
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                 return;
             }
-            if (HttpMethods.IsPost(context.Request.Method) && Volatile.Read(ref FailNextCalls) > 0)
+            if (HttpMethods.IsPost(context.Request.Method) && (StallToolList || Volatile.Read(ref FailNextCalls) > 0))
             {
-                // Only tools/call requests: buffer the body to look, then put it back.
+                // Buffer the body to see which request it is, then put it back.
                 context.Request.EnableBuffering();
                 var body = await new StreamReader(context.Request.Body, leaveOpen: true).ReadToEndAsync();
                 context.Request.Body.Position = 0;
+                if (StallToolList && body.Contains("\"tools/list\""))
+                {
+                    await Task.Delay(Timeout.Infinite, context.RequestAborted).ContinueWith(_ => { });
+                    return;
+                }
                 if (body.Contains("\"tools/call\"") && Interlocked.Decrement(ref FailNextCalls) >= 0)
                 {
                     context.Response.StatusCode = StatusCodes.Status500InternalServerError;

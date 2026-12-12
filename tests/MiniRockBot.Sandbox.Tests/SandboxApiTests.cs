@@ -79,6 +79,41 @@ public sealed class SandboxApiTests
     }
 
     [TestMethod]
+    public async Task AnUploadThatFailsMidway_LeavesTheOldFileWhole()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "script.sh"), "echo old\n");
+
+        try
+        {
+            using var _ = await _client.PutAsync("/files?path=script.sh", new BrokenContent());
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException)
+        {
+            // The client sees its own upload fail; what matters is the file.
+        }
+
+        Assert.AreEqual("echo old\n", await File.ReadAllTextAsync(Path.Combine(_root, "script.sh")));
+        Assert.HasCount(1, Directory.GetFiles(_root), "no temp file left behind");
+    }
+
+    /// <summary>Sends a few bytes, then fails, as an upload cut off mid-way would.</summary>
+    private sealed class BrokenContent : HttpContent
+    {
+        protected override async Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context)
+        {
+            await stream.WriteAsync("echo new"u8.ToArray());
+            await stream.FlushAsync();
+            throw new IOException("connection lost");
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
+
+    [TestMethod]
     public async Task AMissingFile_IsNotFound()
     {
         Assert.AreEqual(HttpStatusCode.NotFound, (await _client.GetAsync("/files?path=nope.md")).StatusCode);

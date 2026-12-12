@@ -21,8 +21,8 @@ public sealed record McpToolView(string Server, string Name, string? Title, stri
 
 public sealed record McpSearchResponse(IReadOnlyList<McpServerView> Servers, IReadOnlyList<McpToolView> Tools);
 
-/// <summary>Body of <c>POST /mcp/call</c>. Session and run say who is calling, for the log.</summary>
-public sealed record McpCallRequest(string? Server, string? Tool, JsonElement? Arguments = null, string? Session = null, string? Run = null);
+/// <summary>Body of <c>POST /mcp/call</c>. The session (a run has its own) says who is calling, for the log.</summary>
+public sealed record McpCallRequest(string? Server, string? Tool, JsonElement? Arguments = null, string? Session = null);
 
 /// <summary>Search and call across the connected servers: what the Host's tools reach.</summary>
 internal sealed class McpGateway(
@@ -53,7 +53,7 @@ internal sealed class McpGateway(
         var withInstructions = tools.Select(t => t.Server.Name).Append(only ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
         var servers = names.Select(name =>
         {
-            var snapshot = snapshots.FirstOrDefault(s => s.Name == name);
+            var snapshot = snapshots.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
             return new McpServerView(
                 name,
                 snapshot is not null,
@@ -86,7 +86,7 @@ internal sealed class McpGateway(
         else
             return McpCallResponse.Fail("invalid-arguments", "arguments must be a JSON object, matching the tool's input schema.");
 
-        logger.LogInformation("MCP call {Server}/{Tool} for session {Session} run {Run}", name, toolName, request.Session, request.Run);
+        logger.LogInformation("MCP call {Server}/{Tool} for session {Session}", name, toolName, request.Session);
 
         using var lease = connections.Lease(name);
         if (lease is null)
@@ -97,14 +97,16 @@ internal sealed class McpGateway(
             return answered;
 
         // The connection failed under the call (lesson 3: any non-protocol exception). Reconnect,
-        // unless someone already has; retry once only when the call cannot have done anything.
-        await connector.ConnectAsync(name, server.Settings, ct, replacing: server.Client);
+        // unless someone already has or the server was removed meanwhile, with its current settings;
+        // retry once only when the call cannot have done anything.
+        if (options.CurrentValue.Servers.TryGetValue(name, out var current) && current.Problem() is null)
+            await connector.ConnectAsync(name, current, ct, replacing: server.Client);
         var readOnly = server.Tools.First(t => t.Name == toolName).ProtocolTool.Annotations?.ReadOnlyHint == true;
         if (!readOnly && !NeverReachedTool(first.Failure!))
         {
             return McpCallResponse.Fail("failed",
                 $"The connection to MCP server '{name}' failed during the call ({McpConnector.Describe(first.Failure!)}). " +
-                $"It was reconnected, but the call may or may not have run: check before calling {toolName} again.");
+                $"The connection is being restored, but the call may or may not have run: check before calling {toolName} again.");
         }
 
         using var retryLease = connections.Lease(name);
@@ -194,7 +196,8 @@ internal sealed class McpGateway(
     }
 
     private McpCallResponse Unavailable(string name) => McpCallResponse.Fail("unavailable",
-        $"MCP server '{name}' is not connected ({connector.LastError(name) ?? "not connected yet"}). The bridge tries again every few minutes.");
+        $"MCP server '{name}' is not connected ({connector.LastError(name) ?? "not connected yet"}). " +
+        $"The bridge tries again every {Math.Max(1, options.CurrentValue.ReconnectSweepSeconds)} seconds.");
 
     private static McpCallResponse UnknownTool(ConnectedServer server, string toolName) => McpCallResponse.Fail("unknown-tool",
         $"MCP server '{server.Name}' has no tool '{toolName}'. Its tools: {string.Join(", ", server.Tools.Select(t => t.Name).Order(StringComparer.Ordinal))}.");

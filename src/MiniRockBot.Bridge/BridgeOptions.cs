@@ -20,6 +20,9 @@ public sealed class BridgeOptions
 
     /// <summary>How often a connected server's tool list is checked, for servers that cannot say it changed.</summary>
     public int SurfaceRefreshMinutes { get; set; } = 5;
+
+    /// <summary>Most one connect attempt (initialize and the first tools/list) may take.</summary>
+    public int ConnectTimeoutSeconds { get; set; } = 30;
 }
 
 /// <summary>Where one model alias's calls go, and with which key.</summary>

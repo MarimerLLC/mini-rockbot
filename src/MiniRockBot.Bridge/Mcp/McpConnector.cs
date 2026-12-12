@@ -79,11 +79,13 @@ internal sealed class McpConnector(
         {
             if (settings.Problem() is { } problem)
             {
-                _lastError[name] = $"its configuration is unusable: {problem}";
-                if (connections.TryGetConfig(name, out _))
-                    work.Add(RemoveAsync(name, $"its configuration is unusable: {problem}", ct, keepError: true));
-                else
+                var error = $"its configuration is unusable: {problem}";
+                // Logged once per problem, not on every pass.
+                if (_lastError.GetValueOrDefault(name) != error)
                     _logger.LogError("MCP server {Name} is not connected: {Problem}", name, problem);
+                _lastError[name] = error;
+                if (connections.TryGetConfig(name, out _))
+                    work.Add(RemoveAsync(name, error, ct, keepError: true));
                 continue;
             }
 
@@ -122,7 +124,9 @@ internal sealed class McpConnector(
         using var serverLock = await connections.LockAsync(name, ct);
 
         connections.TryGet(name, out var previous);
-        if ((replacing is not null && previous is not null && !ReferenceEquals(previous.Client, replacing))
+        // A replacement only replaces that client: if it is gone (another caller reconnected, or
+        // the server was removed meanwhile), there is nothing to replace.
+        if ((replacing is not null && (previous is null || !ReferenceEquals(previous.Client, replacing)))
             || (onlyIfDisconnected && previous is not null))
             return;
 
@@ -132,12 +136,15 @@ internal sealed class McpConnector(
         for (var attempt = 1; attempt <= ConnectAttempts; attempt++)
         {
             McpClient? client = null;
+            // Bounded, so a server that never answers can't hold the lock and stall every pass.
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, options.CurrentValue.ConnectTimeoutSeconds)));
             try
             {
-                client = await McpClient.CreateAsync(CreateTransport(name, settings), ClientOptions(name), loggerFactory, ct);
+                client = await McpClient.CreateAsync(CreateTransport(name, settings), ClientOptions(name), loggerFactory, timeout.Token);
 
                 // Discovered before publishing, so a failure leaves the current snapshot serving (lesson 5).
-                var listed = (await client.ListToolsAsync(cancellationToken: ct)).ToList();
+                var listed = (await client.ListToolsAsync(cancellationToken: timeout.Token)).ToList();
                 var server = new ConnectedServer
                 {
                     Name = name,
@@ -183,9 +190,16 @@ internal sealed class McpConnector(
             }
         }
 
-        // Every attempt failed, so the previous connection (if any) keeps serving under the new
-        // settings' filters, unless the endpoint or credentials changed: then it cannot serve at all.
-        if (previous is not null && !ReferenceEquals(previous.Settings, settings))
+        // Every attempt failed. A connection that was being replaced has failed already: drop it, so
+        // the sweep retries the server and search reports the error instead of a dead "connected".
+        if (replacing is not null)
+        {
+            connections.Remove(name, forgetConfig: false);
+            _logger.LogWarning("MCP server {Name}: the failed connection was dropped; the sweep will retry it", name);
+        }
+        // Otherwise the previous connection (if any) keeps serving under the new settings' filters,
+        // unless the endpoint or credentials changed: then it cannot serve at all.
+        else if (previous is not null && !ReferenceEquals(previous.Settings, settings))
         {
             if (previous.Settings.Identity() != settings.Identity())
             {
@@ -270,7 +284,9 @@ internal sealed class McpConnector(
         },
     };
 
-    private static HttpClientTransport CreateTransport(string name, McpServerSettings settings) =>
+    // Its own HttpClient with no overall timeout (the default is 100 seconds): each call's own
+    // timeout, TimeoutSeconds, is what bounds it. Owned by the transport, disposed with the client.
+    private HttpClientTransport CreateTransport(string name, McpServerSettings settings) =>
         new(new HttpClientTransportOptions
         {
             Endpoint = new Uri(settings.Url!),
@@ -283,7 +299,10 @@ internal sealed class McpConnector(
                 _ => HttpTransportMode.AutoDetect,
             },
             AdditionalHeaders = settings.Headers.Count == 0 ? null : new Dictionary<string, string>(settings.Headers),
-        });
+        },
+        new HttpClient { Timeout = Timeout.InfiniteTimeSpan },
+        loggerFactory,
+        ownsHttpClient: true);
 
     /// <summary>A connection failure, for the model: no headers, no URL query.</summary>
     internal static string Describe(Exception ex)

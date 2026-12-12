@@ -1,3 +1,5 @@
+// Ported from MarimerLLC/rockbot src/RockBot.Tools.Mcp/McpToolExecutor.cs (MapContentBlocks) and
+// src/RockBot.Wisp/WispExecutor.cs (TryExtractSoftError) at dee954a.
 using System.Globalization;
 using System.Text.Json;
 using ModelContextProtocol.Protocol;

@@ -272,6 +272,45 @@ public sealed class McpGatewayTests
     }
 
     [TestMethod]
+    public async Task Call_WhenTheServerIsDown_TheDeadConnectionIsDropped_AndTheSweepRestoresIt()
+    {
+        UseNotesServer();
+        // Long enough for the SDK to give up on a refused connection (it retries for a few seconds).
+        _config.Set("Bridge:Servers:notes:TimeoutSeconds", "30");
+        StartBridge();
+        await Connected();
+        var port = _server.Port;
+        await _server.StopAsync();
+
+        var down = await CallAsync("notes", "read_notes");
+
+        Assert.IsTrue(down.IsError);
+        var server = (await SearchAsync("")).Servers.Single();
+        Assert.IsFalse(server.Connected, $"not reported as connected on a dead client; the call said {down.Error}: {Text(down)}");
+        Assert.AreEqual("the server could not be reached", server.Error);
+
+        await _server.StartAsync(port);
+        await Connected();
+        Assert.AreEqual("note one", Text(await CallAsync("notes", "read_notes")));
+    }
+
+    [TestMethod]
+    public async Task AServerThatNeverListsItsTools_TimesOut_WithoutHoldingUpTheOthers()
+    {
+        await using var stuck = new McpHarness { StallToolList = true };
+        await stuck.StartAsync();
+        _config.Set("Bridge:ConnectTimeoutSeconds", "2");
+        _config.Set("Bridge:Servers:stuck:Url", stuck.Url);
+        UseNotesServer();
+        StartBridge();
+
+        await Connected("notes");
+        await Until(async () => (await SearchAsync("")).Servers.Single(s => s.Name == "stuck").Error?.StartsWith("the server") == true,
+            "stuck times out");
+        Assert.AreEqual("the server did not answer in time", (await SearchAsync("")).Servers.Single(s => s.Name == "stuck").Error);
+    }
+
+    [TestMethod]
     public async Task AServerDownAtStartup_IsConnectedByTheSweep()
     {
         // Audit lesson 2: settings are recorded before the first attempt, so the sweep retries it.
