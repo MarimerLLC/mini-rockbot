@@ -34,11 +34,14 @@ internal sealed class CommandRunner(SandboxSettings settings)
         // The shell writes straight to files, so a large output never sits in memory and a
         // background process that keeps the stream open cannot hold the request.
         var start = new ProcessStartInfo(settings.Shell) { WorkingDirectory = cwd, UseShellExecute = false };
+        // The wrapper's own values leave the shell before the command runs: the paths are cleared
+        // with `set --`, and the command variable is unset inside the string eval runs.
         start.ArgumentList.Add("-c");
-        start.ArgumentList.Add("exec >\"$0\" 2>\"$1\" </dev/null; eval \"$2\"");
+        start.ArgumentList.Add("exec >\"$1\" 2>\"$2\" </dev/null; set --; eval \"unset MINIROCKBOT_COMMAND; $MINIROCKBOT_COMMAND\"");
+        start.ArgumentList.Add("bash");
         start.ArgumentList.Add(stdoutPath);
         start.ArgumentList.Add(stderrPath);
-        start.ArgumentList.Add(request.Command);
+        start.Environment["MINIROCKBOT_COMMAND"] = request.Command;
         // The token guards the API from other local processes; commands have no use for it.
         foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("Sandbox__", StringComparison.OrdinalIgnoreCase)).ToList())
             start.Environment.Remove(key);

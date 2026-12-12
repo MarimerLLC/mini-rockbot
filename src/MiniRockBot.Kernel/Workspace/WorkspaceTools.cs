@@ -10,7 +10,14 @@ public static class WorkspaceTools
     public const int DefaultReadLines = 2000;
     public const int MaxLineLength = 2000;
 
-    public static IEnumerable<AIFunction> Create(ISandbox sandbox) =>
+    /// <summary>Most characters in one read result, so one read cannot fill the context.</summary>
+    public const int MaxReadChars = 50_000;
+
+    public static IEnumerable<AIFunction> Create(ISandbox sandbox)
+    {
+        // A step's tool calls run in parallel; one writer at a time keeps an edit's read-replace-write whole.
+        var writes = new SemaphoreSlim(1, 1);
+        return
     [
         AIFunctionFactory.Create(
             async (
@@ -41,7 +48,15 @@ public static class WorkspaceTools
                 [Description("The whole new content of the file.")] string content,
                 CancellationToken ct = default) =>
             {
-                await sandbox.WriteFileAsync(path, content, ct);
+                await writes.WaitAsync(ct);
+                try
+                {
+                    await sandbox.WriteFileAsync(path, content, ct);
+                }
+                finally
+                {
+                    writes.Release();
+                }
                 return $"Wrote {content.Length:N0} characters to {path}.";
             },
             "write",
@@ -54,13 +69,22 @@ public static class WorkspaceTools
                 [Description("Replacement text.")] string new_text,
                 CancellationToken ct = default) =>
             {
-                var text = await sandbox.ReadFileAsync(path, ct) ?? throw new SandboxException($"'{path}' does not exist.");
-                await sandbox.WriteFileAsync(path, Edit(path, text, old_text, new_text), ct);
+                await writes.WaitAsync(ct);
+                try
+                {
+                    var text = await sandbox.ReadFileAsync(path, ct) ?? throw new SandboxException($"'{path}' does not exist.");
+                    await sandbox.WriteFileAsync(path, Edit(path, text, old_text, new_text), ct);
+                }
+                finally
+                {
+                    writes.Release();
+                }
                 return $"Edited {path}.";
             },
             "edit",
             "Replace one exact piece of text in a workspace file."),
     ];
+    }
 
     internal static string Shell(ExecResult result, int timeoutSeconds)
     {
@@ -94,6 +118,11 @@ public static class WorkspaceTools
             var line = lines[n - 1].TrimEnd('\r');
             if (line.Length > MaxLineLength)
                 line = line[..MaxLineLength] + " [line cut]";
+            if (n > first && result.Length + line.Length > MaxReadChars)
+            {
+                last = n - 1;
+                break;
+            }
             result.Append(n.ToString().PadLeft(6)).Append('\t').AppendLine(line);
         }
         if (first > 1 || last < lines.Length)

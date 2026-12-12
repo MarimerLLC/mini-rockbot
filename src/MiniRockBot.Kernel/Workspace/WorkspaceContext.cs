@@ -40,12 +40,23 @@ public sealed class WorkspaceContextLoader(ISandbox sandbox, ILogger<WorkspaceCo
     private async Task<IReadOnlyList<SkillSummary>> LoadSkillsAsync(CancellationToken ct)
     {
         var directories = (await sandbox.ListAsync("skills", ct)).Where(e => e.Directory).ToList();
-        var files = await Task.WhenAll(directories.Select(d => sandbox.ReadFileAsync($"skills/{d.Name}/SKILL.md", ct)));
-        return directories
-            .Zip(files)
-            .Where(pair => pair.Second is not null)
-            .Select(pair => Summarize(pair.First.Name, pair.Second!))
-            .ToList();
+        var skills = await Task.WhenAll(directories.Select(d => LoadSkillAsync(d.Name, ct)));
+        return skills.OfType<SkillSummary>().ToList();
+    }
+
+    /// <summary>One skill; a skill that cannot be read is listed with the reason, so the rest still load.</summary>
+    private async Task<SkillSummary?> LoadSkillAsync(string directory, CancellationToken ct)
+    {
+        var path = $"skills/{directory}/SKILL.md";
+        try
+        {
+            var text = await sandbox.ReadFileAsync(path, ct);
+            return text is null ? null : Summarize(directory, text);
+        }
+        catch (SandboxException ex)
+        {
+            return new SkillSummary(directory, $"(unreadable: {ex.Message})", path);
+        }
     }
 
     /// <summary>Reads <c>name</c> and <c>description</c> from a SKILL.md's front matter.</summary>

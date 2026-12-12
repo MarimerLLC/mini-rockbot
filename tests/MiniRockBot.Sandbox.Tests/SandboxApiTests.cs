@@ -183,6 +183,7 @@ public sealed class SandboxApiTests
             var result = await ExecAsync("env");
 
             Assert.DoesNotContain(Token, result.Stdout);
+            Assert.AreEqual("[0][][]\n", (await ExecAsync("echo \"[$#][$1][$2]\"")).Stdout);
         }
         finally
         {

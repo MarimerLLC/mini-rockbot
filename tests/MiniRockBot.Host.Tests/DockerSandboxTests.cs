@@ -99,6 +99,9 @@ public sealed class DockerSandboxTests
         var env = await _sandbox.ExecAsync("env", null, 30, CancellationToken.None);
 
         Assert.DoesNotContain("Sandbox__Token", env.Stdout);
+        Assert.DoesNotContain("MINIROCKBOT_COMMAND", env.Stdout);
+        var args = await _sandbox.ExecAsync("echo \"[$#][$1][$2]\"", null, 30, CancellationToken.None);
+        Assert.AreEqual("[0][][]\n", args.Stdout);
         await Assert.ThrowsExactlyAsync<SandboxException>(() => _sandbox.ReadFileAsync("../etc/passwd", CancellationToken.None));
     }
 

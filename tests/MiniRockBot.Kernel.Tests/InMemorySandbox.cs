@@ -4,7 +4,7 @@ using MiniRockBot.Kernel.Workspace;
 namespace MiniRockBot.Kernel.Tests;
 
 /// <summary>A workspace held in memory. Commands answer through <see cref="OnExec"/>.</summary>
-internal sealed class InMemorySandbox : ISandbox
+internal class InMemorySandbox : ISandbox
 {
     public ConcurrentDictionary<string, string> Files { get; } = new(StringComparer.Ordinal);
 
@@ -23,7 +23,7 @@ internal sealed class InMemorySandbox : ISandbox
         return Task.FromResult(OnExec(command));
     }
 
-    public Task<string?> ReadFileAsync(string path, CancellationToken ct)
+    public virtual Task<string?> ReadFileAsync(string path, CancellationToken ct)
     {
         Check();
         return Task.FromResult(Files.GetValueOrDefault(Normalize(path)));

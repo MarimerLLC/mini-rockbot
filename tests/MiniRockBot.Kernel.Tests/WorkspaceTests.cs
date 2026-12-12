@@ -95,6 +95,69 @@ public sealed class WorkspaceTests
     }
 
     [TestMethod]
+    public async Task AnUnreadableSkill_IsListedWithTheReason_AndTheRestStillLoad()
+    {
+        var sandbox = new FailingPathSandbox("skills/bad/SKILL.md", "passes through a link");
+        sandbox.Files["AGENTS.md"] = "Be brief.";
+        sandbox.Files["skills/bad/SKILL.md"] = "x";
+        sandbox.Files["skills/good/SKILL.md"] = "---\ndescription: works\n---";
+
+        var context = await Loader(sandbox).LoadAsync(CancellationToken.None);
+
+        Assert.IsNull(context.Error);
+        Assert.AreEqual("Be brief.", context.Agents);
+        Assert.AreEqual("(unreadable: passes through a link)", context.Skills.Single(s => s.Name == "bad").Description);
+        Assert.AreEqual("works", context.Skills.Single(s => s.Name == "good").Description);
+    }
+
+    [TestMethod]
+    public void Read_StopsBeforeItsCharacterCap_AndSaysWhereToGoOn()
+    {
+        var line = new string('x', 1000);
+        var text = string.Join("\n", Enumerable.Repeat(line, 200));
+
+        var result = WorkspaceTools.Read("big.txt", text, offset: 1, limit: 2000);
+
+        Assert.IsLessThanOrEqualTo(WorkspaceTools.MaxReadChars + 100, result.Length);
+        StringAssert.EndsWith(result, " of 200)");
+    }
+
+    [TestMethod]
+    public async Task ParallelEditsToOneFile_AllLand()
+    {
+        var model = new ScriptedChatClient()
+            .Reply(
+                new FunctionCallContent("e1", "edit", new Dictionary<string, object?> { ["path"] = "f.md", ["old_text"] = "a", ["new_text"] = "A" }),
+                new FunctionCallContent("e2", "edit", new Dictionary<string, object?> { ["path"] = "f.md", ["old_text"] = "b", ["new_text"] = "B" }),
+                new FunctionCallContent("e3", "edit", new Dictionary<string, object?> { ["path"] = "f.md", ["old_text"] = "c", ["new_text"] = "C" }))
+            .ReplyText("Done.");
+        var sandbox = new SlowSandbox();
+        sandbox.Files["f.md"] = "a b c";
+        using var fx = await new KernelFixture(model, WorkspaceTools.Create(sandbox), sandbox: sandbox).InitAsync();
+
+        await fx.RunAsync("capitalize");
+
+        Assert.AreEqual("A B C", sandbox.Files["f.md"]);
+    }
+
+    /// <summary>Reads take a moment, so unserialized edits would interleave.</summary>
+    private sealed class SlowSandbox : InMemorySandbox
+    {
+        public override async Task<string?> ReadFileAsync(string path, CancellationToken ct)
+        {
+            var text = await base.ReadFileAsync(path, ct);
+            await Task.Delay(50, ct);
+            return text;
+        }
+    }
+
+    private sealed class FailingPathSandbox(string failingPath, string message) : InMemorySandbox
+    {
+        public override Task<string?> ReadFileAsync(string path, CancellationToken ct) =>
+            path == failingPath ? throw new SandboxException(message) : base.ReadFileAsync(path, ct);
+    }
+
+    [TestMethod]
     public async Task AnUnreachableWorkspace_GivesAContextThatSaysSo()
     {
         var sandbox = new InMemorySandbox { Unreachable = "connection refused" };

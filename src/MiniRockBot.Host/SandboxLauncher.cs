@@ -14,7 +14,8 @@ public sealed class SandboxSettings
 
     public string Image { get; set; } = "minirockbot-sandbox:dev";
 
-    public string ContainerName { get; set; } = "minirockbot-sandbox";
+    /// <summary>Default: <c>minirockbot-sandbox-</c> and a hash of the workspace path, so hosts on different data directories do not collide.</summary>
+    public string? ContainerName { get; set; }
 
     /// <summary>Host directory mounted at <c>/work</c>. Default: <c>workspace</c> under the kernel's data directory.</summary>
     public string? WorkspaceDirectory { get; set; }
@@ -32,7 +33,7 @@ public sealed class SandboxLauncher(
     SandboxSettings settings, KernelOptions kernel, SandboxConnection connection,
     ILogger<SandboxLauncher> logger) : IHostedService
 {
-    private bool _started;
+    private string? _started;
 
     public async Task StartAsync(CancellationToken ct)
     {
@@ -48,28 +49,38 @@ public sealed class SandboxLauncher(
         var workspace = Path.GetFullPath(settings.WorkspaceDirectory ?? Path.Combine(kernel.DataDirectory, "workspace"));
         Directory.CreateDirectory(workspace);
 
-        if ((await DockerAsync(ct, "image", "inspect", settings.Image)).ExitCode != 0)
-            throw new InvalidOperationException(
-                $"The sandbox image '{settings.Image}' is not built. From the repository root, run: " +
-                $"docker build -t {settings.Image} -f src/MiniRockBot.Sandbox/Dockerfile .");
+        var name = settings.ContainerName
+            ?? "minirockbot-sandbox-" + Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(workspace)))[..8];
 
-        await DockerAsync(ct, "rm", "-f", settings.ContainerName);
+        var inspect = await DockerAsync(ct, "image", "inspect", settings.Image);
+        if (inspect.ExitCode != 0)
+            throw new InvalidOperationException(inspect.Error.Contains("No such image", StringComparison.OrdinalIgnoreCase)
+                ? $"The sandbox image '{settings.Image}' is not built. From the repository root, run: " +
+                  $"docker build -t {settings.Image} -f src/MiniRockBot.Sandbox/Dockerfile ."
+                : $"Docker could not inspect the sandbox image '{settings.Image}': {inspect.Error.Trim()}");
+
+        // The same workspace gets the same name, so this removes only a container this host left behind.
+        await DockerAsync(ct, "rm", "-f", name);
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        List<string> run = ["run", "-d", "--name", settings.ContainerName, "-p", "127.0.0.1::8080",
+        List<string> run = ["run", "-d", "--name", name, "-p", "127.0.0.1::8080",
             "-v", $"{workspace}:/work", "-e", "Sandbox__Token"];
         if (OperatingSystem.IsLinux())
         {
-            // A bind mount keeps the host's owner; run as the host user so the workspace is writable.
-            run.AddRange(["--user", $"{geteuid()}:{getegid()}", "-e", "HOME=/tmp"]);
+            // A bind mount keeps the host's owner. Run as the host user so the workspace is writable,
+            // unless that is root: then keep the image's non-root user and open the directory to it.
+            if (geteuid() != 0)
+                run.AddRange(["--user", $"{geteuid()}:{getegid()}", "-e", "HOME=/tmp"]);
+            else
+                File.SetUnixFileMode(workspace, (UnixFileMode)0b111_111_111);
         }
         run.Add(settings.Image);
         // The token travels in the docker CLI's environment, not on its command line.
         var started = await DockerAsync(ct, [.. run], ("Sandbox__Token", token));
         if (started.ExitCode != 0)
             throw new InvalidOperationException($"The sandbox did not start: {started.Error}");
-        _started = true;
+        _started = name;
 
-        var port = await DockerAsync(ct, "port", settings.ContainerName, "8080/tcp");
+        var port = await DockerAsync(ct, "port", name, "8080/tcp");
         var address = port.Output.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
             .FirstOrDefault(l => l.StartsWith("127.0.0.1:", StringComparison.Ordinal))
             ?? throw new InvalidOperationException($"The sandbox's port could not be read: {port.Output}{port.Error}");
@@ -78,13 +89,13 @@ public sealed class SandboxLauncher(
 
         await WaitUntilHealthyAsync(ct);
         logger.LogInformation("Sandbox {Container} is up at {Address}, workspace {Workspace}",
-            settings.ContainerName, connection.BaseAddress, workspace);
+            name, connection.BaseAddress, workspace);
     }
 
     public async Task StopAsync(CancellationToken ct)
     {
-        if (_started)
-            await DockerAsync(ct, "rm", "-f", settings.ContainerName);
+        if (_started is not null)
+            await DockerAsync(ct, "rm", "-f", _started);
     }
 
     private async Task WaitUntilHealthyAsync(CancellationToken ct)
@@ -104,7 +115,7 @@ public sealed class SandboxLauncher(
             }
             if (DateTime.UtcNow >= deadline)
             {
-                var logs = await DockerAsync(ct, "logs", "--tail", "20", settings.ContainerName);
+                var logs = await DockerAsync(ct, "logs", "--tail", "20", _started!);
                 throw new InvalidOperationException($"The sandbox did not become healthy in 30 seconds. Its log:\n{logs.Output}{logs.Error}");
             }
             await Task.Delay(250, ct);
