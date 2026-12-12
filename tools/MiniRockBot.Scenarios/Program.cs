@@ -215,14 +215,14 @@ internal sealed class RunCommand : AsyncCommand<RunCommand.Settings>
             }
             if (step.WaitNotifications is { } count)
             {
-                var texts = await host.WaitNotificationsAsync(count, step.NotificationKind, timeout.Token);
-                var arrived = DateTimeOffset.UtcNow;
+                var notifications = await host.WaitNotificationsAsync(count, step.NotificationKind, timeout.Token);
+                var texts = notifications.Select(n => n.Text).ToList();
                 var problems = new List<string>();
                 if (texts.Count < count)
                     problems.Add($"the stream ended after {texts.Count}");
-                // A few seconds of slack: the Host's scheduler polls, and clocks differ a little.
-                if (step.NotBefore is not null && arrived < Target(step.NotBefore) - TimeSpan.FromSeconds(5))
-                    problems.Add($"arrived at {arrived:HH:mm:ss}Z, before {Target(step.NotBefore):HH:mm}Z");
+                // When the Host published each, with a few seconds of slack for clocks that differ a little.
+                if (step.NotBefore is not null && notifications.FirstOrDefault(n => n.At < Target(step.NotBefore) - TimeSpan.FromSeconds(5)) is { Text: not null } early)
+                    problems.Add($"one arrived at {early.At.ToUniversalTime():HH:mm:ss}Z, before {Target(step.NotBefore):HH:mm}Z");
                 if (step.Expect is not null && !Regex.IsMatch(string.Join("\n", texts), step.Expect))
                     problems.Add($"notifications do not match /{step.Expect}/");
                 return new StepResult(name, problems.Count == 0, Reply: string.Join("\n---\n", texts),

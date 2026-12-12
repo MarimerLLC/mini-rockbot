@@ -56,6 +56,9 @@ public static class ApprovalEndpoints
             var session = await store.GetSessionAsync(e.Session, ct);
             if (session is null)
             {
+                // Not if a user's own thread is called "operations": the event mustn't land in a conversation.
+                if (await store.GetSessionAsync(SessionKinds.Operations, ct) is { Kind: not SessionKinds.Operations })
+                    return Results.Problem($"There is no session {e.Session}.", statusCode: StatusCodes.Status404NotFound);
                 // Its session is gone: the operations session takes it, and its reply reaches the user's feed.
                 session = await store.GetOrCreateSessionAsync(SessionKinds.Operations, SessionKinds.Operations, options.DefaultModel, ct: ct);
                 text = $"(For session {e.Session}, which no longer exists.)\n{text}";

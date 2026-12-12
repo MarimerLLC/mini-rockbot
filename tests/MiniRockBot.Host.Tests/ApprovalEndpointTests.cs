@@ -127,6 +127,18 @@ public sealed class ApprovalEndpointTests
     }
 
     [TestMethod]
+    public async Task AUsersThreadCalledOperations_NeverTakesAnotherSessionsEvents()
+    {
+        await _factory.Services.GetRequiredService<KernelStore>().GetOrCreateSessionAsync(SessionKinds.Operations, SessionKinds.User, "test");
+        using var bridge = Client(BridgeToken);
+
+        using var response = await bridge.PostAsJsonAsync("/internal/events", Event("deleted-by-hand"));
+
+        Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.IsFalse(await _factory.Services.GetRequiredService<KernelStore>().HasPendingAsync(SessionKinds.Operations));
+    }
+
+    [TestMethod]
     public async Task AnOperationResult_ForARunThatFinished_GoesToTheSessionThatStartedIt()
     {
         _model.ReplyText("Noted: the research is in.");
