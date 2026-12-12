@@ -50,8 +50,9 @@ internal sealed partial class TaskOperations
             if (!background)
             {
                 await TryCancelA2AAsync(agent, task.Id);
-                return McpCallResponse.Fail("failed",
-                    $"A2A agent '{agent}' is still working on it (task {task.Id}), and with no session to tell, the bridge has cancelled it.");
+                return McpCallResponse.Fail("failed", task.Status.State is TaskState.InputRequired or TaskState.AuthRequired
+                    ? $"A2A agent '{agent}' asked for input (\"{StatusText(task) ?? "no question given"}\"), and with no session to answer from, the bridge has cancelled its task."
+                    : $"A2A agent '{agent}' is still working on it (task {task.Id}), and with no session to tell, the bridge has cancelled it.");
             }
             return await RecordA2AAsync(agent, settings, message, session!, run, caller, task);
         }
@@ -104,9 +105,12 @@ internal sealed partial class TaskOperations
                 if (!pollNow)
                     await Task.Delay(delay, time, ct);
                 pollNow = false;
-                if (agents.Settings(op.Server) is not { } settings || settings.Problem() is not null)
+                var settings = agents.Settings(op.Server);
+                if (settings is null || settings.Problem() is not null)
                 {
-                    await EndAsync(running, OperationStatus.Lost, $"its A2A agent \"{op.Server}\" is no longer configured");
+                    await EndAsync(running, OperationStatus.Lost, settings is null
+                        ? $"its A2A agent \"{op.Server}\" is no longer configured"
+                        : $"its A2A agent \"{op.Server}\" can't be used: {settings.Problem()}");
                     return;
                 }
                 AgentTask task;
@@ -138,7 +142,7 @@ internal sealed partial class TaskOperations
                     // Not answered yet (stage 4.2): the agent would wait for nobody.
                     await TryCancelA2AAsync(op.Server, op.Remote);
                     await EndAsync(running, OperationStatus.Failed,
-                        $"the agent asked for input, which mini-rockbot can't give it yet: \"{StatusText(task) ?? "(no question given)"}\"");
+                        $"asked for input, which mini-rockbot can't give it yet: \"{StatusText(task) ?? "(no question given)"}\"");
                     return;
                 }
                 if (Ending(task) is { } ended)
@@ -199,7 +203,12 @@ internal sealed partial class TaskOperations
     }
 
     private static string Text(IEnumerable<Part>? parts) =>
-        string.Join("\n", (parts ?? []).Select(p => p.Text ?? "(a part that isn't text)")).Trim();
+        string.Join("\n", (parts ?? []).Select(p =>
+            p.Text
+            ?? (p.Data is { } data ? data.GetRawText()
+            : p.Url is { } url ? $"[file {p.Filename} {p.MediaType} at {url}]"
+            : p.Raw is { } raw ? $"[file {p.Filename} {p.MediaType}, {raw.Length} bytes, not shown]"
+            : "(an empty part)"))).Trim();
 
     private static McpCallResponse A2AFailure(string agent, Exception ex, int seconds) => ex switch
     {

@@ -284,6 +284,7 @@ public sealed class A2ATests
 
         var text = started.Operation is { } id ? (await EventAsync(id)).Text : Text(started);
         StringAssert.Contains(text, "Which region should the report cover");
+        Assert.IsFalse(text.Contains("the agent the agent", StringComparison.Ordinal), text);
     }
 
     [TestMethod]

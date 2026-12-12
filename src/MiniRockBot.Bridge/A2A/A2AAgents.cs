@@ -41,14 +41,17 @@ internal sealed class A2AAgents(IHttpClientFactory http, IOptionsMonitor<BridgeO
         return client;
     }
 
-    public async Task<IReadOnlyList<A2AAgentView>> ListAsync(CancellationToken ct) =>
-        await Task.WhenAll(options.CurrentValue.Agents.Keys.Order(StringComparer.OrdinalIgnoreCase).Select(name => ViewAsync(name, ct)));
-
-    private async Task<A2AAgentView> ViewAsync(string name, CancellationToken ct)
+    public async Task<IReadOnlyList<A2AAgentView>> ListAsync(CancellationToken ct)
     {
+        // One snapshot: the file may be reloaded meanwhile.
         var current = options.CurrentValue;
-        var settings = current.Agents[name];
-        var problem = current.Servers.ContainsKey(name) ? "its name is also an MCP server's, so it is not used" : settings.Problem();
+        return await Task.WhenAll(current.Agents.OrderBy(a => a.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(a => ViewAsync(a.Key, a.Value, current.Servers.ContainsKey(a.Key), ct)));
+    }
+
+    private async Task<A2AAgentView> ViewAsync(string name, A2AAgentSettings settings, bool alsoServer, CancellationToken ct)
+    {
+        var problem = alsoServer ? "its name is also an MCP server's, so it is not used" : settings.Problem();
         if (problem is not null)
             return new A2AAgentView(name, settings.Effect, null, [], problem);
 
