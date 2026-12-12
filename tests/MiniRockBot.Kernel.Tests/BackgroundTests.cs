@@ -194,7 +194,12 @@ public sealed class BackgroundTests
         using var fx = await new KernelFixture().InitAsync();
         await fx.Store.GetOrCreateSessionAsync("s1", "user", "test");
         await fx.Store.GetOrCreateSessionAsync("run-1", SessionKinds.Run, "test", "s1");
-        await fx.Store.AppendMessagesAsync("run-1", [new ChatMessage(ChatRole.User, "task"), new ChatMessage(ChatRole.Assistant, "42")]);
+        // What was written beside a tool call counts too, as it does for a run that wasn't cut short.
+        await fx.Store.AppendMessagesAsync("run-1", [
+            new ChatMessage(ChatRole.User, "task"),
+            new ChatMessage(ChatRole.Assistant, [new TextContent("The answer is"), new FunctionCallContent("c1", "noop")]),
+            new ChatMessage(ChatRole.Tool, [new FunctionResultContent("c1", "ok")]),
+            new ChatMessage(ChatRole.Assistant, "42")]);
         await fx.Store.SetOpenRunAsync("run-1", "cut-short");
         await fx.Store.SetOpenRunAsync("s1", null);
 
@@ -205,7 +210,7 @@ public sealed class BackgroundTests
         // The parent's own run fails (its model has no script), but the event it took is stored.
         var parent = await fx.Store.GetMessagesAsync("s1");
         StringAssert.StartsWith(parent.Single().Message.Text, "[Event: run-result]");
-        StringAssert.EndsWith(parent.Single().Message.Text, "42");
+        StringAssert.EndsWith(parent.Single().Message.Text, "The answer is\n\n42");
     }
 
     private static Task<Notification> Listen(Notifier notifier)

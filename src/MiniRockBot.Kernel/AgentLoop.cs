@@ -166,15 +166,23 @@ public sealed class AgentLoop
         return items.Count;
     }
 
-    /// <summary>The session's last message when it is a final answer (assistant, no tool call); null otherwise.</summary>
+    /// <summary>
+    /// When the session's last message is a final answer (assistant, no tool call): what the model
+    /// said since the last input, as <see cref="LoopAsync"/> would have returned it. Null otherwise.
+    /// </summary>
     private async Task<string?> FinalAnswerAsync(string sessionId, CancellationToken ct)
     {
         var history = await _store.GetMessagesAsync(sessionId, ct: ct);
-        return history.Count > 0
-            && history[^1].Message.Role == ChatRole.Assistant
-            && !history[^1].Message.Contents.OfType<FunctionCallContent>().Any()
-                ? history[^1].Message.Text
-                : null;
+        if (history.Count == 0 || history[^1].Message.Role != ChatRole.Assistant
+            || history[^1].Message.Contents.OfType<FunctionCallContent>().Any())
+            return null;
+        var said = new List<string>();
+        for (var i = history.Count - 1; i >= 0 && history[i].Message.Role != ChatRole.User; i--)
+        {
+            if (history[i].Message.Role == ChatRole.Assistant && !string.IsNullOrWhiteSpace(history[i].Message.Text))
+                said.Insert(0, history[i].Message.Text.Trim());
+        }
+        return string.Join("\n\n", said);
     }
 
     /// <summary>

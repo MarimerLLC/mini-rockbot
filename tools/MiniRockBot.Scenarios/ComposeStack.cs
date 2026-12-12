@@ -195,9 +195,10 @@ public sealed class ComposeStack(string repositoryRoot, string dataDirectory, st
 
     /// <summary>
     /// Reads the notification channel from the start until it has carried <paramref name="count"/>
-    /// notifications of <paramref name="kind"/> (any kind when null). Fewer come back if the stream ends.
+    /// notifications of <paramref name="kind"/> (any kind when null) and, when <paramref name="until"/>
+    /// is given, one of them matches it. Returns them with when the Host published each; fewer come
+    /// back if the stream ends.
     /// </summary>
-    /// <summary>Notifications from the start of the stream, with when the Host published each.</summary>
     public async Task<List<(string Text, DateTimeOffset At)>> WaitNotificationsAsync(int count, string? kind, string? until, CancellationToken ct)
     {
         var texts = new List<(string, DateTimeOffset)>();
@@ -267,10 +268,13 @@ public sealed class ComposeStack(string repositoryRoot, string dataDirectory, st
                     && string.IsNullOrEmpty((string?)o["server"]) == text);
             if (running is not null)
             {
+                var pairs = text ? [] : answer.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(p => p.Split('=', 2)).ToList();
+                if (pairs.Any(p => p.Length != 2))
+                    return $"{running["id"]} -> not answered: \"{answer}\" is not field=value pairs or text:…";
                 var content = text
                     ? new Dictionary<string, string> { ["answer"] = answer[5..] }
-                    : answer.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                        .Select(p => p.Split('=', 2)).ToDictionary(p => p[0], p => p[1]);
+                    : pairs.ToDictionary(p => p[0], p => p[1]);
                 using var response = await Http.PostAsJsonAsync($"/operations/{running["id"]}/answer", new { action = "accept", content }, ct);
                 return $"{running["id"]} -> {(int)response.StatusCode} {await response.Content.ReadAsStringAsync(ct)}";
             }
