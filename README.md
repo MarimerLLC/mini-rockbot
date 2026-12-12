@@ -58,7 +58,8 @@ dotnet run --project src/MiniRockBot.Cli -- listen                           # n
 `--output jsonl` prints the raw AG-UI events, one per line. The workspace and the agent's data
 are Docker volumes (`minirockbot_workspace`, `minirockbot_host-data`); set
 `MINIROCKBOT_WORKSPACE` in `.env` to a directory to keep the workspace where you can read and
-edit it.
+edit it. On Linux that directory must be writable by the containers' user (uid 1654), for
+example with `chown 1654 <dir>`.
 
 ### Running the Host from an IDE
 

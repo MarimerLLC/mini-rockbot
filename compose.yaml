@@ -3,15 +3,17 @@
 #   scripts/init-env.sh      # once: writes .env with fresh tokens; then add your model keys to it
 #   docker compose up -d --build
 #
-# The Host (the agent) has no keys and no Docker access; it reaches the model providers only
-# through the bridge. The sandbox (where model-written code runs) has no keys and no route to
-# the internet. Values come from .env; see .env.example.
+# The Host (the agent) has no keys and no Docker access; its model calls go through the bridge,
+# which adds the keys. The Host does have a route out (Docker cannot publish a port from an
+# internal-only network, and your clients need its port), but nothing secret to send. The sandbox
+# (where model-written code runs) has no keys and no route out. Values come from .env; see
+# .env.example.
 name: minirockbot
 
 services:
   host:
     build: { context: ., dockerfile: src/MiniRockBot.Host/Dockerfile }
-    image: minirockbot-host:dev
+    image: minirockbot-host:${MINIROCKBOT_IMAGE_TAG:-dev}
     environment:
       Host__AccessToken: ${MINIROCKBOT_ACCESS_TOKEN:?set MINIROCKBOT_ACCESS_TOKEN in .env}
       Kernel__DefaultModel: ${MINIROCKBOT_MODEL:-strong}
@@ -33,7 +35,7 @@ services:
 
   sandbox:
     build: { context: ., dockerfile: src/MiniRockBot.Sandbox/Dockerfile }
-    image: minirockbot-sandbox:dev
+    image: minirockbot-sandbox:${MINIROCKBOT_IMAGE_TAG:-dev}
     environment:
       Sandbox__Token: ${MINIROCKBOT_SANDBOX_TOKEN:?set MINIROCKBOT_SANDBOX_TOKEN in .env}
     volumes:
@@ -49,7 +51,7 @@ services:
 
   bridge:
     build: { context: ., dockerfile: src/MiniRockBot.Bridge/Dockerfile }
-    image: minirockbot-bridge:dev
+    image: minirockbot-bridge:${MINIROCKBOT_IMAGE_TAG:-dev}
     environment:
       Bridge__HostToken: ${MINIROCKBOT_BRIDGE_HOST_TOKEN:?set MINIROCKBOT_BRIDGE_HOST_TOKEN in .env}
       Bridge__Models__strong__Provider: Anthropic

@@ -62,6 +62,7 @@ public sealed class ModelPassthroughTests
         Assert.AreEqual(AnthropicKey, sent.Header("x-api-key"));
         Assert.IsNull(sent.Header("authorization"));
         Assert.IsNotNull(sent.Header("anthropic-version"));
+        Assert.AreEqual(sent.Body.Length.ToString(), sent.Header("content-length"), "sent with its length, not chunked");
         Assert.DoesNotContain(HostToken, sent.AllHeaders);
         StringAssert.Contains(sent.Body, "claude-test");
     }

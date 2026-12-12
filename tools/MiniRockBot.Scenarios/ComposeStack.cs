@@ -28,6 +28,9 @@ public sealed class ComposeStack(string repositoryRoot, string dataDirectory, st
     private readonly int _port = FreePort();
     private HttpClient? _http;
 
+    /// <summary>Scenario images get their own tag, so a run never replaces the images a real stack uses.</summary>
+    private const string ImageTag = "scenario";
+
     public string LogPath => Path.Combine(dataDirectory, "..", "stack.log");
 
     private string OverridePath => Path.Combine(dataDirectory, "..", "compose.scenario.yaml");
@@ -39,7 +42,13 @@ public sealed class ComposeStack(string repositoryRoot, string dataDirectory, st
     {
         // The compose file requires the tokens even to build; any value will do.
         var result = await ComposeAsync(repositoryRoot, "mrb-scenario-build", ["build"],
-            new() { ["MINIROCKBOT_ACCESS_TOKEN"] = "x", ["MINIROCKBOT_BRIDGE_HOST_TOKEN"] = "x", ["MINIROCKBOT_SANDBOX_TOKEN"] = "x" },
+            new()
+            {
+                ["MINIROCKBOT_ACCESS_TOKEN"] = "x",
+                ["MINIROCKBOT_BRIDGE_HOST_TOKEN"] = "x",
+                ["MINIROCKBOT_SANDBOX_TOKEN"] = "x",
+                ["MINIROCKBOT_IMAGE_TAG"] = ImageTag,
+            },
             CancellationToken.None);
         if (result.ExitCode != 0)
             throw new InvalidOperationException($"docker compose build failed:\n{result.Output}");
@@ -49,13 +58,7 @@ public sealed class ComposeStack(string repositoryRoot, string dataDirectory, st
     public async Task StartAsync(CancellationToken ct)
     {
         if (!File.Exists(OverridePath))
-        {
-            // The scenario's own Host settings, such as a smaller context window.
-            var yaml = new StringBuilder("services:\n  host:\n    environment:\n");
-            foreach (var (key, value) in hostSettings)
-                yaml.Append($"      {JsonSerializer.Serialize(key)}: {JsonSerializer.Serialize(value)}\n");
-            await File.WriteAllTextAsync(OverridePath, hostSettings.Count > 0 ? yaml.ToString() : "services: {}\n", ct);
-        }
+            await File.WriteAllTextAsync(OverridePath, await OverrideYamlAsync(ct), ct);
 
         var up = await RunAsync(["up", "-d", "--no-build", "--wait"], ct);
         if (up.ExitCode != 0)
@@ -83,6 +86,36 @@ public sealed class ComposeStack(string repositoryRoot, string dataDirectory, st
                 await Task.Delay(500, ct);
             }
         }
+    }
+
+    /// <summary>
+    /// The scenario's own settings for the stack: its Host settings (a smaller context window, say)
+    /// and, on Linux, the user the Host and the sandbox run as, so they can write the bind-mounted
+    /// directories, which belong to whoever runs the scenarios.
+    /// </summary>
+    private async Task<string> OverrideYamlAsync(CancellationToken ct)
+    {
+        var user = OperatingSystem.IsLinux()
+            ? $"{(await IdAsync("-u", ct))}:{(await IdAsync("-g", ct))}"
+            : null;
+        var yaml = new StringBuilder("services:\n  host:\n");
+        if (user is not null)
+            yaml.Append($"    user: \"{user}\"\n");
+        yaml.Append("    environment:\n      HOME: /tmp\n");
+        foreach (var (key, value) in hostSettings)
+            yaml.Append($"      {JsonSerializer.Serialize(key)}: {JsonSerializer.Serialize(value)}\n");
+        if (user is not null)
+            yaml.Append($"  sandbox:\n    user: \"{user}\"\n    environment:\n      HOME: /tmp\n");
+        return yaml.ToString();
+    }
+
+    private static async Task<string> IdAsync(string flag, CancellationToken ct)
+    {
+        using var process = Process.Start(new ProcessStartInfo("id", [flag]) { RedirectStandardOutput = true })
+            ?? throw new InvalidOperationException("Could not run id.");
+        var output = await process.StandardOutput.ReadToEndAsync(ct);
+        await process.WaitForExitAsync(ct);
+        return output.Trim();
     }
 
     /// <summary>Kills the Host container, as a crash would; the sandbox and the bridge keep running.</summary>
@@ -197,6 +230,7 @@ public sealed class ComposeStack(string repositoryRoot, string dataDirectory, st
                 ["MINIROCKBOT_SANDBOX_TOKEN"] = _sandboxToken,
                 ["MINIROCKBOT_PORT"] = _port.ToString(),
                 ["MINIROCKBOT_MODEL"] = model,
+                ["MINIROCKBOT_IMAGE_TAG"] = ImageTag,
                 ["MINIROCKBOT_HOST_DATA"] = Path.GetFullPath(dataDirectory),
                 ["MINIROCKBOT_WORKSPACE"] = Path.GetFullPath(Path.Combine(dataDirectory, "workspace")),
             }, ct);

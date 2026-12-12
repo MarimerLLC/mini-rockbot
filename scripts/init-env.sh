@@ -11,10 +11,11 @@ fi
 
 token() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 
-sed -e "s/^MINIROCKBOT_ACCESS_TOKEN=$/MINIROCKBOT_ACCESS_TOKEN=$(token)/" \
+# tr: a Windows checkout may have CRLF line ends, which would stop the patterns matching.
+tr -d '\r' < .env.example | sed -e "s/^MINIROCKBOT_ACCESS_TOKEN=$/MINIROCKBOT_ACCESS_TOKEN=$(token)/" \
     -e "s/^MINIROCKBOT_BRIDGE_HOST_TOKEN=$/MINIROCKBOT_BRIDGE_HOST_TOKEN=$(token)/" \
     -e "s/^MINIROCKBOT_SANDBOX_TOKEN=$/MINIROCKBOT_SANDBOX_TOKEN=$(token)/" \
-    .env.example > .env
+    > .env
 chmod 600 .env
 echo "Wrote .env. Add ANTHROPIC_API_KEY (or LOCAL_MODEL_ENDPOINT) to it, then: docker compose up -d --build"
 echo "Your CLI's token is MINIROCKBOT_ACCESS_TOKEN in .env."

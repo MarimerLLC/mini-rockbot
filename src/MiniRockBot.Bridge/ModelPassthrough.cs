@@ -13,6 +13,9 @@ public static class ModelPassthrough
 {
     public const string HttpClientName = "upstream";
 
+    /// <summary>Above the providers' own request limits (Anthropic's is 32 MB), so the bridge never refuses first.</summary>
+    private const long MaxRequestBytes = 64 * 1024 * 1024;
+
     private static readonly Dictionary<string, string[]> AllowedPaths = new(StringComparer.OrdinalIgnoreCase)
     {
         ["Anthropic"] = ["v1/messages", "v1/messages/count_tokens"],
@@ -50,6 +53,9 @@ public static class ModelPassthrough
             return;
         }
 
+        if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
+            limit.MaxRequestBodySize = MaxRequestBytes;
+
         using var request = new HttpRequestMessage(HttpMethod.Post,
             $"{endpoint.TrimEnd('/')}/{path.TrimStart('/')}{context.Request.QueryString}")
         {
@@ -57,6 +63,8 @@ public static class ModelPassthrough
         };
         if (context.Request.ContentType is { } contentType)
             request.Content.Headers.TryAddWithoutValidation("Content-Type", contentType);
+        // Sent with its length, not chunked: some OpenAI-compatible servers refuse chunked bodies.
+        request.Content.Headers.ContentLength = context.Request.ContentLength;
         foreach (var name in ForwardedRequestHeaders)
         {
             if (context.Request.Headers.TryGetValue(name, out var value))

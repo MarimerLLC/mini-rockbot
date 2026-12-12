@@ -36,7 +36,7 @@ public sealed class DockerSandboxTests
         Directory.CreateDirectory(_workspace);
         _container = "minirockbot-sandbox-test-" + Guid.NewGuid().ToString("N")[..8];
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        List<string> run = ["run", "-d", "--name", _container, "-p", "127.0.0.1::8080", "-v", $"{_workspace}:/work", "-e", $"Sandbox__Token={token}"];
+        List<string> run = ["run", "-d", "--name", _container, "-p", "127.0.0.1::8080", "-v", $"{_workspace}:/work", "-e", "Sandbox__Token"];
         if (OperatingSystem.IsLinux())
         {
             // A bind mount keeps the host's owner, so run as the test's user (CI runs as non-root).
@@ -45,7 +45,8 @@ public sealed class DockerSandboxTests
             run.AddRange(["--user", $"{user}:{group}", "-e", "HOME=/tmp"]);
         }
         run.Add(Image);
-        var started = await RunAsync("docker", [.. run]);
+        // The token travels in the docker CLI's environment, not on its command line.
+        var started = await RunAsync("docker", [.. run], ("Sandbox__Token", token));
         Assert.AreEqual(0, started.ExitCode, started.Output);
 
         var port = (await RunAsync("docker", "port", _container, "8080/tcp")).Output
@@ -142,11 +143,15 @@ public sealed class DockerSandboxTests
         throw new InvalidOperationException("The repository root was not found.");
     }
 
-    private static async Task<(int ExitCode, string Output)> RunAsync(string file, params string[] args)
+    private static Task<(int ExitCode, string Output)> RunAsync(string file, params string[] args) => RunAsync(file, args, null);
+
+    private static async Task<(int ExitCode, string Output)> RunAsync(string file, string[] args, (string Name, string Value)? environment)
     {
         var start = new ProcessStartInfo(file) { RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var arg in args)
             start.ArgumentList.Add(arg);
+        if (environment is { } env)
+            start.Environment[env.Name] = env.Value;
         try
         {
             using var process = Process.Start(start)!;
