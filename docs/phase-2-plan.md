@@ -60,14 +60,16 @@ the Host's process.
   is revocable and scoped; it is not a provider or server credential.
 - **The Host cannot reach into the bridge.** It does not start or manage the bridge container
   and has no access to its volume. Today the Host starts the sandbox through the Docker CLI,
-  which on a workstation would also let it `docker exec` into the bridge. So the local setup
-  changes with this phase: a Compose file runs the sandbox and the bridge (and the Host, or the
-  Host runs beside them for debugging), and the Host's sandbox launcher becomes an "external"
-  connection only. In the cluster the Host has no Kubernetes API rights at all.
-- **Network.** In the cluster, NetworkPolicies give only the bridge egress to model providers, MCP
-  servers and ntfy; the sandbox reaches only the bridge (and later the fetch service); the Host
-  reaches only the bridge. Locally the Compose network does the same for the sandbox; the Host on
-  a workstation is not network-isolated, which is the accepted gap of a dev setup.
+  which on a workstation would also let it `docker exec` into the bridge. So running changes
+  with this phase: a Compose file runs the Host, the sandbox and the bridge, and the Host's
+  sandbox launcher becomes an "external" connection only. The Host has no Docker socket. For
+  debugging, the Host can run from an IDE beside a Compose stack of the other two, which is the
+  one setup where the Host is not contained.
+- **Network.** Compose networks give only the bridge egress to model providers, MCP servers and
+  ntfy: the Host and the sandbox sit on internal networks with no route out, and reach the bridge
+  (and later the fetch service) only. The Host's AG-UI port is published to the machine for the
+  user's clients. If the Host runs from an IDE, it is not network-isolated; that is the debug
+  setup's accepted gap.
 
 What it costs: an HTTP hop per MCP call and per model call (small next to either), the
 passthrough (a few hundred lines), and a Compose file for local runs. The scenario runner starts
@@ -87,7 +89,7 @@ approval through a signed link served by the bridge itself if that gap matters.
 | `src/MiniRockBot.Bridge` | The bridge service (ASP.NET) and its image: model passthrough, server config, connections and leasing, discovery, call path, result mapping, OAuth, the gate, approvals, push |
 | `src/MiniRockBot.Kernel` | `mcp_search`, `mcp_call`, `notify_user` tools as thin clients of the bridge |
 | `src/MiniRockBot.Host` | Model clients pointed at the bridge, forwards approvals and sign-ins, `/internal/events` for the bridge's callbacks, `GET /usage`; its own image |
-| `deploy/compose.yaml` | Local runs: bridge and sandbox (and optionally the Host), each with its own volume and token |
+| `compose.yaml` | The supported way to run it: Host, bridge and sandbox, each with its own volume, token and network rules; a documented `.env` for the user's keys, read by the bridge only. A variant leaves the Host out, for running it from an IDE |
 | `src/MiniRockBot.Sandbox` | `rb` in the image: `rb mcp search`, `rb mcp call` |
 | `tests/MiniRockBot.Bridge.Tests` | Ported bridge tests, an in-process MCP server harness and a fake OAuth server |
 | `tools/MiniRockBot.TestMcp` | A small MCP server for scenarios: a fake mailbox (read and send) and harmless tools, with optional OAuth |
@@ -167,7 +169,7 @@ the user (#880), never a rule.
 
 | Stage | Pull request | Checklist |
 |---|---|---|
-| 2.1 | Isolation: the bridge service and image, the model passthrough (the Host's model keys move into the bridge), tokens between the three, the Compose file, the Host's sandbox connection made external-only, the scenario runner on Compose | 1–5 again (regression) |
+| 2.1 | Isolation: the bridge service and image, the Host image, the model passthrough (the Host's model keys move into the bridge), tokens between the three, `compose.yaml` with its networks, the Host's sandbox connection made external-only, the scenario runner on Compose, a README "run it" section | 1–5 again (regression) |
 | 2.2 | MCP core: server configuration with reload, connections and leasing, connect and reconnect, discovery and fingerprint, call path, result mapping, `mcp_search`/`mcp_call`, the test MCP server | (18 without auth) |
 | 2.3 | OAuth: token store, sign-in flow (link to the user only), callback, silent refresh, credential retirement; ported OAuth end-to-end tests with the fake authorization server | 7 |
 | 2.4 | `rb` in the sandbox: sandbox token, session and run attribution, `rb mcp search`/`call` | — |
@@ -186,7 +188,7 @@ Outward-facing or credential steps, asked for when their stage arrives:
   short-lived and passed only as an environment variable, never stored.
 - **ntfy (stage 2.6):** a `minirockbot` user and token, and topics with an ACL, in
   lhotkalake-k8s like RockBot's #39; the phone subscribed to the new topic. Mini shares no secret
-  with `rockbot` (decision 5).
+  with `rockbot`.
 - **Foragent (stage 2.7):** an API key for caller `MiniRockBot` in `foragent-config`.
 - **OAuth server for item 7 (stage 2.3):** the plan is a local Development instance of Adjutant
   (its token login can approve consent, so the sign-in can be scripted), which touches no live
@@ -197,18 +199,17 @@ Outward-facing or credential steps, asked for when their stage arrives:
 Watches, MCP tasks, elicitation and hand-back, `ask_user`, the operations ledger as such (phase
 3); A2A (phase 4).
 
-**Proposed change to decision 5, for Rocky to confirm:** decision 5 puts mini in its own
-lhotkalake namespace from phase 2. Nothing in items 7, 8, 15 or 18–20 needs an always-on host
-(sign-in uses a loopback callback, and ntfy and Foragent are reachable from a workstation), so
-this plan moves the deployment (three pods: Host, bridge, sandbox) and the NetworkPolicies to the
-start of phase 3, where watches and background OAuth do need one. If Rocky prefers the decision
-as written, the deployment becomes stage 2.8.
+**Decision 5, revised by Rocky (2026-12-11):** Docker Compose is the way to run mini-RockBot,
+for anyone, not only a local stopgap: other people should be able to run it with
+`docker compose up`. A namespace on lhotkalake waits until there is a reason for it; nothing is
+rushed there. Phase 3's always-on needs (watches, background OAuth) are met by a Compose stack on
+an always-on machine.
 
 ## Risks
 
 - **The Host token is the most powerful token.** It can call tools (through the gate), use the
-  model passthrough and forward approvals. It is never in the sandbox, and the bridge rejects it
-  from the sandbox network in the cluster.
+  model passthrough and forward approvals. It is never in the sandbox, and the bridge accepts it
+  only on the Host's network.
 - **The sandbox can reach the bridge.** The bridge accepts only the sandbox's token from it, and
   the gate applies to `rb` exactly as to `mcp_call`; a test proves a gated call from a script
   waits for approval.
