@@ -335,7 +335,8 @@ $("composer").addEventListener("submit", async e => {
     status.remove();
     state.sending = false;
     $("send").disabled = false;
-    loadThreads().catch(() => {});
+    // The Host closes the run just after its last event.
+    setTimeout(() => loadThreads().catch(() => {}), 1500);
   }
 });
 
