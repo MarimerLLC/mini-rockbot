@@ -20,7 +20,7 @@ public static class WebUiEndpoints
 
     /// <summary>True for a request the access-token check lets through: a GET for one of the client's files.</summary>
     public static bool IsPublic(HttpRequest request) =>
-        (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method)) && Files.ContainsKey(request.Path.Value ?? "");
+        HttpMethods.IsGet(request.Method) && Files.ContainsKey(request.Path.Value ?? "");
 
     public static void MapWebUi(this WebApplication app)
     {

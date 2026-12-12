@@ -81,17 +81,20 @@ function el(tag, attrs = {}, ...children) {
 const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 function inline(escaped) {
-  // Code spans first, so their content is left alone.
+  // Code spans first, so their content is left alone; links become placeholders before bold and
+  // emphasis, so neither reaches into a link.
   return escaped.split(/(`[^`]+`)/g).map(part => {
     if (/^`[^`]+`$/.test(part)) return "<code>" + part.slice(1, -1) + "</code>";
+    const links = [];
+    const hold = html => `\u0000${links.push(html) - 1}\u0000`;
     return part
-      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-      .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>')
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, text, url) => hold(`<a href="${url}" target="_blank" rel="noopener noreferrer">${text}</a>`))
+      .replace(/(^|[\s(])(https?:\/\/[^\s<)\u0000]+)/g, (_, before, url) => before + hold(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`))
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>");
+      .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
+      .replace(/\u0000(\d+)\u0000/g, (_, n) => links[Number(n)]);
   }).join("");
 }
-
 // A small markdown subset: fences, headings, lists, tables, paragraphs. Input is escaped first.
 function markdown(text) {
   const lines = escapeHtml(text || "").split("\n");
@@ -248,7 +251,7 @@ async function openThread(thread) {
     const firstUser = history.find(m => m.role === "user");
     if (firstUser) { setTitle(thread.id, firstUser.text); $("thread-name").textContent = titleOf(thread.id); }
     box.scrollTop = box.scrollHeight;
-  } catch (error) { showError(box, error); }
+  } catch (error) { if (state.thread === thread) showError(box, error); }
   if (writable) $("input").focus();
 }
 
@@ -623,11 +626,16 @@ async function start() {
   if (tab !== "chat") showTab(tab);
   // The feed replays the recent past, then follows; the badge counts what came since it was last read.
   const read = Number(store.get("feedRead") || 0);
+  state.feed = [];
   state.feedLast = Math.max(0, read - 50);
   runFeed();
   refreshCounts();
-  setInterval(refreshCounts, 30000);
-  setInterval(() => loadThreads().catch(() => {}), 60000);
+  // Once per page, however often the user signs in again.
+  if (!state.timers) {
+    state.timers = true;
+    setInterval(refreshCounts, 30000);
+    setInterval(() => loadThreads().catch(() => {}), 60000);
+  }
 }
 
 if (store.get("token")) start(); else showLogin();
