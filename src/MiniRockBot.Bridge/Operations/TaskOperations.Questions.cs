@@ -562,16 +562,16 @@ internal sealed partial class TaskOperations
     /// <summary>Questions nobody answered in time lapse: the server hears "cancel", the agent "no answer".</summary>
     private async Task LapseQuestionsAsync(CancellationToken ct)
     {
+        var lapsed = $"the user didn't answer within {QuestionHours.ToString(CultureInfo.InvariantCulture)} hours";
         foreach (var question in await store.OpenQuestionsAsync(time.GetUtcNow(), ct))
         {
-            if (!_answering.TryAdd(question.Id, "no answer in time"))
+            if (!_answering.TryAdd(question.Id, lapsed))
                 continue;
             try
             {
                 if (await RespondAsync(question, new ElicitResult { Action = "cancel" }, ct) is not null)
                     continue;
-                await EndQuestionAsync(question, OperationStatus.TimedOut,
-                    $"the user didn't answer within {QuestionHours.ToString(CultureInfo.InvariantCulture)} hours");
+                await EndQuestionAsync(question, OperationStatus.TimedOut, lapsed);
             }
             finally
             {
