@@ -64,7 +64,12 @@ public sealed class AgentLoop
         try
         {
             await emit(new RunStarted(sessionId, runId));
-            await DeliverAsync(sessionId, runId, emit, ct);
+            if (await DeliverAsync(sessionId, runId, emit, ct) == 0 && await AlreadyAnsweredAsync(sessionId, ct))
+            {
+                // A run cut short after its final answer was stored: nothing is left to do.
+                await emit(new RunFinished(sessionId, runId, null));
+                return;
+            }
 
             var model = _models.Find(session.Model);
             if (model is null)
@@ -126,10 +131,21 @@ public sealed class AgentLoop
         };
     }
 
-    private async Task DeliverAsync(string sessionId, string runId, Func<TurnEvent, ValueTask> emit, CancellationToken ct)
+    private async Task<int> DeliverAsync(string sessionId, string runId, Func<TurnEvent, ValueTask> emit, CancellationToken ct)
     {
-        foreach (var item in await _store.DeliverPendingAsync(sessionId, Render, ct))
+        var items = await _store.DeliverPendingAsync(sessionId, Render, ct);
+        foreach (var item in items)
             await emit(new InputDelivered(sessionId, runId, item.Id));
+        return items.Count;
+    }
+
+    /// <summary>True when the session's last message is a final answer (assistant, no tool call).</summary>
+    private async Task<bool> AlreadyAnsweredAsync(string sessionId, CancellationToken ct)
+    {
+        var history = await _store.GetMessagesAsync(sessionId, ct: ct);
+        return history.Count > 0
+            && history[^1].Message.Role == ChatRole.Assistant
+            && !history[^1].Message.Contents.OfType<FunctionCallContent>().Any();
     }
 
     private async Task<string?> LoopAsync(
@@ -145,11 +161,8 @@ public sealed class AgentLoop
                 return cap;
 
             var (session, history, messages) = await BuildAsync(sessionId, ct);
-            if (_compactor.IsDue(model, messages)
-                && await _compactor.CompactAsync(session, model, history, r => RecordUsageAsync(sessionId, runId, model, r), ct))
-            {
+            if (_compactor.IsDue(model, messages) && await TryCompactAsync(session, runId, model, history, messages[0], ct))
                 (_, _, messages) = await BuildAsync(sessionId, ct);
-            }
 
             var response = await StreamAsync(sessionId, runId, model, messages, chatOptions, emit, ct);
             await RecordUsageAsync(sessionId, runId, model, response);
@@ -174,6 +187,22 @@ public sealed class AgentLoop
         var history = await _store.GetMessagesAsync(sessionId, ct: ct);
         var workspace = await _workspace.LoadAsync(ct);
         return (session, history, _prompts.Build(session, history, workspace, _time.GetUtcNow()));
+    }
+
+    /// <summary>Compacts, or logs why it could not: a failed summary leaves the prompt as it was.</summary>
+    private async Task<bool> TryCompactAsync(
+        SessionInfo session, string runId, ModelEntry model, IReadOnlyList<StoredMessage> history, ChatMessage system, CancellationToken ct)
+    {
+        try
+        {
+            return await _compactor.CompactAsync(
+                session, model, history, Compactor.Estimate(system), r => RecordUsageAsync(session.Id, runId, model, r), ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Compaction of session {SessionId} failed; the run goes on uncompacted", session.Id);
+            return false;
+        }
     }
 
     /// <summary>The reason to stop when a token or spend cap is reached; null otherwise.</summary>

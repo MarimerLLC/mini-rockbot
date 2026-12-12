@@ -123,12 +123,12 @@ public sealed class SessionTests
     public async Task ALongSession_IsCompacted_AndThePromptCarriesTheSummaryAndTheHistoryPath()
     {
         var model = new ScriptedChatClient().ReplyText("SUMMARY: the user likes blue.").ReplyText("Blue.");
-        using var fx = await new KernelFixture(model, contextWindowTokens: 300).InitAsync();
+        using var fx = await new KernelFixture(model, contextWindowTokens: 3_000).InitAsync();
         await fx.Store.GetOrCreateSessionAsync("s1", "user", "test");
         for (var i = 0; i < 4; i++)
         {
-            await fx.Store.AppendMessagesAsync("s1", [new ChatMessage(ChatRole.User, new string('u', 300)),
-                new ChatMessage(ChatRole.Assistant, new string('a', 300))]);
+            await fx.Store.AppendMessagesAsync("s1", [new ChatMessage(ChatRole.User, new string('u', 900)),
+                new ChatMessage(ChatRole.Assistant, new string('a', 900))]);
         }
 
         await fx.RunAsync("what color?");
@@ -136,11 +136,82 @@ public sealed class SessionTests
         var session = (await fx.Store.GetSessionAsync("s1"))!;
         Assert.AreEqual("SUMMARY: the user likes blue.", session.Summary);
         var all = await fx.Store.GetMessagesAsync("s1", includeCompacted: true);
-        Assert.IsTrue(all.Count(m => m.Compacted) >= 8, "the old messages are compacted, not deleted");
-        var system = model.Requests[1][0].Text;
-        StringAssert.Contains(system, "SUMMARY: the user likes blue.");
-        StringAssert.Contains(system, "sessions/s1.jsonl");
+        Assert.IsTrue(all.Count(m => m.Compacted) >= 6, "the old messages are compacted, not deleted");
+        var lead = model.Requests[1][1];
+        Assert.AreEqual(ChatRole.User, lead.Role, "the summary leads the messages, so they never start with the assistant's");
+        StringAssert.Contains(lead.Text, "SUMMARY: the user likes blue.");
+        StringAssert.Contains(lead.Text, "sessions/s1.jsonl");
+        Assert.DoesNotContain("SUMMARY", model.Requests[1][0].Text, "the system prompt is unchanged by compaction");
         StringAssert.EndsWith(model.Requests[1].Last().Text, "what color?");
+    }
+
+    [TestMethod]
+    public async Task AFailedSummary_LeavesThePromptAsItWas_AndTheRunGoesOn()
+    {
+        var model = new ScriptedChatClient().ReplyText("Still answered.");
+        using var fx = await new KernelFixture(client: new NoSummaryClient(model), contextWindowTokens: 3_000).InitAsync();
+        await fx.Store.GetOrCreateSessionAsync("s1", "user", "test");
+        await fx.Store.AppendMessagesAsync("s1", [new ChatMessage(ChatRole.User, new string('u', 6_000)), new ChatMessage(ChatRole.Assistant, "ok")]);
+
+        await fx.RunAsync("next");
+
+        Assert.AreEqual("Still answered.", (await fx.Store.GetMessagesAsync("s1")).Last().Message.Text);
+        Assert.IsNull((await fx.Store.GetSessionAsync("s1"))!.Summary);
+    }
+
+    [TestMethod]
+    public void Compaction_IsNotDue_WhenTheFixedPromptAloneIsPastTheThreshold()
+    {
+        var compactor = new Compactor(null!, new KernelOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<Compactor>.Instance);
+        var model = new ModelEntry("test", new ScriptedChatClient(), 300);
+
+        Assert.IsFalse(compactor.IsDue(model, [new ChatMessage(ChatRole.System, new string('s', 900)), new ChatMessage(ChatRole.User, "hi")]));
+        Assert.IsTrue(compactor.IsDue(model, [new ChatMessage(ChatRole.System, "short"), new ChatMessage(ChatRole.User, new string('u', 900))]));
+    }
+
+    [TestMethod]
+    public async Task ARunCutShortAfterItsFinalAnswer_EndsWithoutCallingTheModel()
+    {
+        var model = new ScriptedChatClient();
+        using var fx = await new KernelFixture(model).InitAsync();
+        await fx.Store.GetOrCreateSessionAsync("s1", "user", "test");
+        await fx.Store.AppendMessagesAsync("s1", [new ChatMessage(ChatRole.User, "hi"), new ChatMessage(ChatRole.Assistant, "Hello.")]);
+        await fx.Store.SetOpenRunAsync("s1", "old-run");
+
+        await fx.Runner.StartAsync(CancellationToken.None);
+        await fx.Runner.IdleAsync("s1");
+
+        Assert.IsEmpty(model.Requests);
+        Assert.IsNull((await fx.Store.GetSessionAsync("s1"))!.OpenRun);
+    }
+
+    [TestMethod]
+    public async Task ADeliveredInput_KeepsTheTimeItArrived()
+    {
+        using var fx = await new KernelFixture().InitAsync();
+        await fx.Store.GetOrCreateSessionAsync("s1", "user", "test");
+        await fx.Store.EnqueueAsync("s1", "user", "sent earlier");
+        await Task.Delay(50);
+
+        var items = await fx.Store.DeliverPendingAsync("s1", AgentLoop.Render);
+
+        Assert.AreEqual(items.Single().CreatedAt, (await fx.Store.GetMessagesAsync("s1")).Single().CreatedAt);
+    }
+
+    /// <summary>Streams from the script but fails every non-streaming call, as a summary request would.</summary>
+    private sealed class NoSummaryClient(ScriptedChatClient inner) : IChatClient
+    {
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+            throw new HttpRequestException("503 Service Unavailable");
+
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+            inner.GetStreamingResponseAsync(messages, options, cancellationToken);
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose()
+        {
+        }
     }
 
     [TestMethod]

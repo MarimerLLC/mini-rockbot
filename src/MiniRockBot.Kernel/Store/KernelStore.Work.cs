@@ -45,7 +45,8 @@ public sealed partial class KernelStore
 
         if (items.Count > 0)
         {
-            await AppendAsync(connection, tx, sessionId, items.Select(render), ct);
+            // Stamped with the time each input arrived, not when the session got to it.
+            await AppendAsync(connection, tx, sessionId, items.Select(render), ct, [.. items.Select(i => i.CreatedAt)]);
             await Execute(connection, $"""
                 UPDATE inbox SET state = 'delivered', delivered_at = '{Now()}'
                 WHERE id IN ({string.Join(",", items.Select(i => i.Id))});

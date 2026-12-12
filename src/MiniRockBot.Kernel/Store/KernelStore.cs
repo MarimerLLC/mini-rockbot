@@ -151,9 +151,12 @@ public sealed partial class KernelStore
         await tx.CommitAsync(ct);
     }
 
+    /// <summary>Appends in the caller's transaction, stamped now or with each message's own time.</summary>
     private async Task AppendAsync(
-        SqliteConnection connection, SqliteTransaction tx, string sessionId, IEnumerable<ChatMessage> messages, CancellationToken ct)
+        SqliteConnection connection, SqliteTransaction tx, string sessionId, IEnumerable<ChatMessage> messages, CancellationToken ct,
+        IReadOnlyList<DateTimeOffset>? times = null)
     {
+        var index = 0;
         var next = Convert.ToInt64(await Scalar(connection,
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE session_id = $id;", ct, tx, ("$id", sessionId)));
         var now = _time.GetUtcNow().ToString("O");
@@ -170,7 +173,8 @@ public sealed partial class KernelStore
             command.Parameters.AddWithValue("$seq", next++);
             command.Parameters.AddWithValue("$role", message.Role.Value);
             command.Parameters.AddWithValue("$json", JsonSerializer.Serialize(message, AIJsonUtilities.DefaultOptions));
-            command.Parameters.AddWithValue("$created", now);
+            command.Parameters.AddWithValue("$created", times is null ? now : times[index].ToString("O"));
+            index++;
             await command.ExecuteNonQueryAsync(ct);
         }
     }

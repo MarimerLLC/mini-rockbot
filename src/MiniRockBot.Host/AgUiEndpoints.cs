@@ -90,6 +90,11 @@ public static class AgUiEndpoints
                 // the step where it joins a run already going.
                 if (runId is null)
                 {
+                    if (turnEvent is RunFailed { RunId: "" })
+                    {
+                        await WriteAsync(response, turnEvent, stop.Token);
+                        break;
+                    }
                     if (turnEvent is InputDelivered delivered && delivered.InboxId == inboxId)
                     {
                         runId = delivered.RunId;

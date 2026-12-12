@@ -33,18 +33,37 @@ public sealed class Compactor(KernelStore store, KernelOptions options, ILogger<
 
     public static int Estimate(ChatMessage message) => message.Contents.Sum(c => TextOf(c).Length) / 3 + 4;
 
-    public bool IsDue(ModelEntry model, IEnumerable<ChatMessage> prompt) =>
-        Estimate(prompt) > model.ContextWindowTokens * options.CompactAtFraction;
+    /// <summary>
+    /// True when the prompt is past the threshold and compaction can help: the fixed part (the
+    /// system message, <paramref name="prompt"/>[0]) leaves room for history under the threshold.
+    /// </summary>
+    public bool IsDue(ModelEntry model, IReadOnlyList<ChatMessage> prompt)
+    {
+        var total = Estimate(prompt);
+        if (total <= Threshold(model))
+            return false;
+        if (Room(model, Estimate(prompt[0])) > 0)
+            return true;
+        logger.LogWarning("The fixed prompt alone is past the compaction threshold of {Alias}; compacting cannot help", model.Alias);
+        return false;
+    }
+
+    private double Threshold(ModelEntry model) => model.ContextWindowTokens * options.CompactAtFraction;
+
+    /// <summary>Tokens of history allowed under the threshold beside a fixed part of <paramref name="fixedTokens"/>.</summary>
+    private double Room(ModelEntry model, int fixedTokens) => Threshold(model) - fixedTokens;
 
     /// <summary>
     /// Compacts the older part of <paramref name="history"/>. Returns false when nothing could be
     /// compacted (the recent part alone is too large) or the model gave no summary.
     /// </summary>
     public async Task<bool> CompactAsync(
-        SessionInfo session, ModelEntry model, IReadOnlyList<StoredMessage> history,
+        SessionInfo session, ModelEntry model, IReadOnlyList<StoredMessage> history, int fixedTokens,
         Func<ChatResponse, Task> recordUsage, CancellationToken ct)
     {
-        var cut = CutIndex(history, (int)(model.ContextWindowTokens * KeepFraction));
+        // Keep at most half the room, so the next compaction waits for the history to grow by the other half.
+        var keep = (int)Math.Min(model.ContextWindowTokens * KeepFraction, Room(model, fixedTokens) / 2);
+        var cut = CutIndex(history, keep);
         if (cut <= 0)
             return false;
 

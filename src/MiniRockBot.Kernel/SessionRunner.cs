@@ -106,6 +106,8 @@ public sealed class SessionRunner(KernelStore store, AgentLoop loop, ILogger<Ses
         {
             logger.LogError(ex, "The worker for session {SessionId} failed; its pending inputs wait for the next one", sessionId);
             Remove(sessionId);
+            // A failure outside any run (an empty run id), so listeners waiting for their input stop waiting.
+            await BroadcastAsync(sessionId, new RunFailed(sessionId, "", $"The session could not run: {ex.Message}"));
         }
     }
 
