@@ -29,7 +29,8 @@ public static class AgUiEndpoints
     }
 
     private static async Task RunAsync(
-        HttpContext context, AgentLoop loop, KernelStore store, KernelOptions options, IModelCatalog models)
+        HttpContext context, AgentLoop loop, KernelStore store, KernelOptions options, IModelCatalog models,
+        IHostApplicationLifetime lifetime)
     {
         var ct = context.RequestAborted;
         RunAgentInput? input;
@@ -50,30 +51,36 @@ public static class AgUiEndpoints
             return;
         }
 
-        var alias = ModelAlias(input.ForwardedProperties) ?? options.DefaultModel;
-        if (models.Find(alias) is null)
-        {
-            await RefuseAsync(context, $"No model is configured with the alias '{alias}'. Configured: {string.Join(", ", models.Aliases)}.");
-            return;
-        }
-
         // The alias applies when the thread is new; an existing thread keeps its model.
-        await store.GetOrCreateSessionAsync(input.ThreadId, "user", alias, ct: ct);
+        if (await store.GetSessionAsync(input.ThreadId, ct) is null)
+        {
+            var alias = ModelAlias(input.ForwardedProperties) ?? options.DefaultModel;
+            if (models.Find(alias) is null)
+            {
+                await RefuseAsync(context, $"No model is configured with the alias '{alias}'. Configured: {string.Join(", ", models.Aliases)}.");
+                return;
+            }
+            await store.GetOrCreateSessionAsync(input.ThreadId, "user", alias, ct: ct);
+        }
 
         var response = context.Response;
         response.ContentType = "text/event-stream";
         response.Headers.CacheControl = "no-cache";
         response.Headers["X-Accel-Buffering"] = "no";
 
+        // The turn is the agent's work, not the request's: a client that goes away stops getting
+        // events, but the turn runs to the end (stopped only by the host shutting down).
         await loop.RunAsync(input.ThreadId, text, async turnEvent =>
         {
+            if (ct.IsCancellationRequested)
+                return;
             foreach (var e in Map(turnEvent))
             {
                 e.Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 await response.WriteAsync($"data: {JsonSerializer.Serialize(e, Json.BaseEvent)}\n\n", ct);
             }
             await response.Body.FlushAsync(ct);
-        }, ct);
+        }, lifetime.ApplicationStopping);
     }
 
     private static async Task<IResult> HistoryAsync(string threadId, KernelStore store, CancellationToken ct)

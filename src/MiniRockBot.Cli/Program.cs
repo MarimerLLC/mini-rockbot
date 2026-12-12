@@ -88,34 +88,47 @@ internal sealed class ChatCommand : AsyncCommand<ChatCommand.Settings>
         {
             Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
         };
-        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-        if (!response.IsSuccessStatusCode)
-        {
-            AnsiConsole.MarkupLine($"[red]{(int)response.StatusCode}: {Markup.Escape(await response.Content.ReadAsStringAsync())}[/]");
-            return false;
-        }
-
-        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
         var ok = true;
-        while (await reader.ReadLineAsync() is { } line)
+        var finished = false;
+        try
         {
-            if (!line.StartsWith("data: ", StringComparison.Ordinal))
-                continue;
-            var json = line["data: ".Length..];
-            if (jsonl)
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+            if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine(json);
-                ok &= !json.Contains("\"RUN_ERROR\"", StringComparison.Ordinal);
-                continue;
+                AnsiConsole.MarkupLine($"[red]{(int)response.StatusCode}: {Markup.Escape(await response.Content.ReadAsStringAsync())}[/]");
+                return false;
             }
 
-            var e = JsonSerializer.Deserialize(json, AGUIJsonSerializerContext.Default.BaseEvent);
-            ok &= Render(e);
+            using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
+            while (await reader.ReadLineAsync() is { } line)
+            {
+                if (!line.StartsWith("data: ", StringComparison.Ordinal))
+                    continue;
+                var json = line["data: ".Length..];
+                var e = JsonSerializer.Deserialize(json, AGUIJsonSerializerContext.Default.BaseEvent);
+                finished |= e is RunFinishedEvent;
+                if (jsonl)
+                {
+                    Console.WriteLine(json);
+                    ok &= e is not RunErrorEvent;
+                }
+                else
+                {
+                    ok &= Render(e);
+                }
+            }
+        }
+        catch (HttpRequestException ex)
+        {
+            AnsiConsole.MarkupLine($"[red]Cannot reach the host: {Markup.Escape(ex.Message)}[/]");
+            return false;
         }
 
         if (!jsonl)
             Console.WriteLine();
-        return ok;
+        if (!finished && ok)
+            AnsiConsole.MarkupLine("[red]The stream ended before the run finished.[/]");
+        return ok && finished;
     }
 
     private static bool Render(BaseEvent? e)

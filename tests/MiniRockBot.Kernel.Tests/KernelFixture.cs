@@ -7,7 +7,7 @@ namespace MiniRockBot.Kernel.Tests;
 /// <summary>A kernel on a temporary database with a scripted model under the alias <c>test</c>.</summary>
 internal sealed class KernelFixture : IDisposable
 {
-    public KernelFixture(ScriptedChatClient? model = null, IEnumerable<AIFunction>? tools = null, string? databasePath = null)
+    public KernelFixture(ScriptedChatClient? model = null, IEnumerable<AIFunction>? tools = null, string? databasePath = null, IChatClient? client = null)
     {
         Directory = databasePath is null
             ? Path.Combine(Path.GetTempPath(), "minirockbot-tests", Guid.NewGuid().ToString("N"))
@@ -20,7 +20,7 @@ internal sealed class KernelFixture : IDisposable
         Store = new KernelStore(DatabasePath);
         Loop = new AgentLoop(
             Store,
-            new ModelCatalog([new ModelEntry("test", Model, 100_000)]),
+            new ModelCatalog([new ModelEntry("test", client ?? Model, 100_000)]),
             new ToolSet(tools ?? []),
             new PromptBuilder(Options),
             Options,

@@ -41,6 +41,8 @@ app.Use(async (context, next) =>
 });
 
 await app.Services.GetRequiredService<KernelStore>().InitializeAsync();
+// Resolved now so bad settings (an unknown home time zone, say) fail at startup, not on first use.
+app.Services.GetRequiredService<AgentLoop>();
 
 app.MapAgUi();
 app.Run();

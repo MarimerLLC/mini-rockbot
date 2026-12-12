@@ -68,6 +68,77 @@ public sealed class AgentLoopTests
     }
 
     [TestMethod]
+    public async Task ParallelToolCalls_ReachTheListenerOneAtATime()
+    {
+        var slow = AIFunctionFactory.Create(async () => { await Task.Delay(20); return "ok"; }, "slow");
+        var model = new ScriptedChatClient()
+            .Reply(new FunctionCallContent("c1", "slow"), new FunctionCallContent("c2", "slow"), new FunctionCallContent("c3", "slow"))
+            .ReplyText("Done.");
+        using var fx = await new KernelFixture(model, [slow]).InitAsync();
+        await fx.Store.GetOrCreateSessionAsync("s1", "user", "test");
+
+        var inside = 0;
+        var overlapped = false;
+        await fx.Loop.RunAsync("s1", "go", async _ =>
+        {
+            if (Interlocked.Increment(ref inside) > 1)
+                overlapped = true;
+            await Task.Delay(5);
+            Interlocked.Decrement(ref inside);
+        }, CancellationToken.None);
+
+        Assert.IsFalse(overlapped, "two events were delivered at once");
+        Assert.HasCount(2, model.Requests);
+    }
+
+    [TestMethod]
+    public async Task AFailingListener_DoesNotStopTheRun()
+    {
+        var model = new ScriptedChatClient().ReplyText("Still here.");
+        using var fx = await new KernelFixture(model).InitAsync();
+        await fx.Store.GetOrCreateSessionAsync("s1", "user", "test");
+
+        await fx.Loop.RunAsync("s1", "hi", _ => throw new IOException("connection reset"), CancellationToken.None);
+
+        var stored = await fx.Store.GetMessagesAsync("s1");
+        Assert.AreEqual("Still here.", stored.Last().Message.Text, "the turn completed and was stored");
+    }
+
+    [TestMethod]
+    public async Task AStreamThatFailsPartWay_StillEndsTheTextItStarted()
+    {
+        using var fx = await new KernelFixture(client: new FailingAfterTextClient()).InitAsync();
+
+        await fx.RunAsync("hi");
+
+        var types = fx.Events.Select(e => e.GetType()).ToList();
+        CollectionAssert.AreEqual(
+            new[] { typeof(RunStarted), typeof(TextStarted), typeof(TextDelta), typeof(TextEnded), typeof(RunFailed) },
+            types.ToArray());
+    }
+
+    private sealed class FailingAfterTextClient : IChatClient
+    {
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "partial");
+            await Task.Yield();
+            throw new HttpRequestException("stream reset");
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose()
+        {
+        }
+    }
+
+    [TestMethod]
     public async Task AToolThatThrows_ReportsTheErrorToTheModel()
     {
         var broken = AIFunctionFactory.Create(string () => throw new InvalidOperationException("disk full"), "broken");

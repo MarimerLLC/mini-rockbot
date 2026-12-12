@@ -32,16 +32,45 @@ public sealed class AgentLoop(
         var session = await store.GetSessionAsync(sessionId, ct)
             ?? throw new InvalidOperationException($"No session '{sessionId}'.");
 
+        // Never removed; stage 1.3 replaces these gates with the inbox serializer.
         var gate = _sessionGates.GetOrAdd(sessionId, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
         try
         {
-            await RunLockedAsync(session, userText, emit, ct);
+            await RunLockedAsync(session, userText, Serialized(session.Id, emit, ct), ct);
         }
         finally
         {
             gate.Release();
         }
+    }
+
+    /// <summary>
+    /// Wraps a listener so it gets one event at a time (parallel tool calls report concurrently)
+    /// and so a failing listener, such as a client that went away, never stops the run.
+    /// </summary>
+    private Func<TurnEvent, ValueTask> Serialized(string sessionId, Func<TurnEvent, ValueTask> emit, CancellationToken ct)
+    {
+        var one = new SemaphoreSlim(1, 1);
+        var broken = false;
+        return async e =>
+        {
+            await one.WaitAsync();
+            try
+            {
+                if (!broken)
+                    await emit(e);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                broken = true;
+                logger.LogWarning(ex, "A listener for session {SessionId} failed; the run continues without it", sessionId);
+            }
+            finally
+            {
+                one.Release();
+            }
+        };
     }
 
     private async Task RunLockedAsync(SessionInfo session, string userText, Func<TurnEvent, ValueTask> emit, CancellationToken ct)
@@ -106,22 +135,28 @@ public sealed class AgentLoop(
         var updates = new List<ChatResponseUpdate>();
         string? textId = null;
 
-        await foreach (var update in model.Client.GetStreamingResponseAsync(messages, chatOptions, ct))
+        try
         {
-            updates.Add(update);
-            var text = update.Text;
-            if (string.IsNullOrEmpty(text))
-                continue;
-            if (textId is null)
+            await foreach (var update in model.Client.GetStreamingResponseAsync(messages, chatOptions, ct))
             {
-                textId = Guid.NewGuid().ToString("N");
-                await emit(new TextStarted(session.Id, runId, textId));
+                updates.Add(update);
+                var text = update.Text;
+                if (string.IsNullOrEmpty(text))
+                    continue;
+                if (textId is null)
+                {
+                    textId = Guid.NewGuid().ToString("N");
+                    await emit(new TextStarted(session.Id, runId, textId));
+                }
+                await emit(new TextDelta(session.Id, runId, textId, text));
             }
-            await emit(new TextDelta(session.Id, runId, textId, text));
         }
-
-        if (textId is not null)
-            await emit(new TextEnded(session.Id, runId, textId));
+        finally
+        {
+            // A stream that fails part-way still closes the message it opened.
+            if (textId is not null)
+                await emit(new TextEnded(session.Id, runId, textId));
+        }
 
         return updates.ToChatResponse();
     }
