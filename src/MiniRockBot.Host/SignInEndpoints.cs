@@ -67,7 +67,8 @@ public static class SignInEndpoints
         });
     }
 
-    private static async Task<IResult> ForwardAsync(
+    /// <summary>Sends a request to the bridge with the Host's token and returns its answer as it is.</summary>
+    internal static async Task<IResult> ForwardAsync(
         IConfiguration configuration, IHttpClientFactory clients, HttpMethod method, string path, object? body, CancellationToken ct)
     {
         try
