@@ -53,6 +53,7 @@ builder.Services.AddSingleton<Scheduler>();
 builder.Services.AddHostedService<KernelService>();
 // A sign-in's start and callback each wait up to a minute at the bridge.
 builder.Services.AddHttpClient(SignInEndpoints.HttpClientName, c => c.Timeout = TimeSpan.FromMinutes(3));
+builder.Services.AddHttpClient(ApprovalEndpoints.HttpClientName, c => c.Timeout = Timeout.InfiniteTimeSpan);
 
 var app = builder.Build();
 

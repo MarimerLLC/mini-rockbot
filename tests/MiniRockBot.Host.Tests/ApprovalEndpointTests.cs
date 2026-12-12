@@ -45,7 +45,7 @@ public sealed class ApprovalEndpointTests
             {
                 s.AddSingleton<IModelCatalog>(new ModelCatalog([new ModelEntry("test", _model, 100_000)]));
                 s.AddSingleton<ISandbox>(new InMemorySandbox());
-                s.AddHttpClient(SignInEndpoints.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => new Recorder(_sent));
+                s.AddHttpClient(ApprovalEndpoints.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => new Recorder(_sent));
             });
         });
     }

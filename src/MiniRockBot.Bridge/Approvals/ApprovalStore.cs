@@ -65,6 +65,14 @@ internal sealed class ApprovalStore
     public ApprovalStore(string databasePath)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(databasePath))!);
+        // Owner-only, like the OAuth tokens: it holds calls' arguments whole. SQLite gives its
+        // journal files the database file's mode.
+        if (!OperatingSystem.IsWindows())
+        {
+            if (!File.Exists(databasePath))
+                File.Create(databasePath).Dispose();
+            File.SetUnixFileMode(databasePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
         _connectionString = new SqliteConnectionStringBuilder { DataSource = databasePath, Pooling = true }.ToString();
     }
 

@@ -12,6 +12,9 @@ public static class ApprovalEndpoints
 {
     public const string EventsPath = "/internal/events";
 
+    /// <summary>No overall timeout: approving waits for the call, which the bridge bounds by the server's TimeoutSeconds.</summary>
+    public const string HttpClientName = "bridge-approvals";
+
     /// <summary>Kinds of event the bridge may send.</summary>
     private static readonly HashSet<string> EventKinds = [InputKinds.ApprovalResult];
 
@@ -20,16 +23,16 @@ public static class ApprovalEndpoints
     public static void MapApprovals(this WebApplication app)
     {
         app.MapGet("/approvals", (HttpContext context, IConfiguration configuration, IHttpClientFactory clients) =>
-            SignInEndpoints.ForwardAsync(configuration, clients, HttpMethod.Get, $"approvals{context.Request.QueryString}", null, context.RequestAborted));
+            SignInEndpoints.ForwardAsync(configuration, clients, HttpMethod.Get, $"approvals{context.Request.QueryString}", null, context.RequestAborted, HttpClientName));
         app.MapGet("/approvals/proposals", (HttpContext context, IConfiguration configuration, IHttpClientFactory clients) =>
-            SignInEndpoints.ForwardAsync(configuration, clients, HttpMethod.Get, "approvals/proposals", null, context.RequestAborted));
+            SignInEndpoints.ForwardAsync(configuration, clients, HttpMethod.Get, "approvals/proposals", null, context.RequestAborted, HttpClientName));
         app.MapGet("/approvals/{id}", (string id, HttpContext context, IConfiguration configuration, IHttpClientFactory clients) =>
-            SignInEndpoints.ForwardAsync(configuration, clients, HttpMethod.Get, $"approvals/{Uri.EscapeDataString(id)}", null, context.RequestAborted));
+            SignInEndpoints.ForwardAsync(configuration, clients, HttpMethod.Get, $"approvals/{Uri.EscapeDataString(id)}", null, context.RequestAborted, HttpClientName));
         app.MapPost("/approvals/{id}/approve", (string id, HttpContext context, IConfiguration configuration, IHttpClientFactory clients) =>
-            SignInEndpoints.ForwardAsync(configuration, clients, HttpMethod.Post, $"approvals/{Uri.EscapeDataString(id)}/approve", new { }, context.RequestAborted));
+            SignInEndpoints.ForwardAsync(configuration, clients, HttpMethod.Post, $"approvals/{Uri.EscapeDataString(id)}/approve", new { }, context.RequestAborted, HttpClientName));
         app.MapPost("/approvals/{id}/reject", (string id, RejectBody? body, HttpContext context, IConfiguration configuration, IHttpClientFactory clients) =>
             SignInEndpoints.ForwardAsync(configuration, clients, HttpMethod.Post, $"approvals/{Uri.EscapeDataString(id)}/reject",
-                new { reason = body?.Reason }, context.RequestAborted));
+                new { reason = body?.Reason }, context.RequestAborted, HttpClientName));
 
         // From the bridge: an event for a session this Host has, labelled as what it is.
         app.MapPost(EventsPath, async (BridgeEvent e, KernelStore store, SessionRunner runner, CancellationToken ct) =>

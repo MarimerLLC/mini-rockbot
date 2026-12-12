@@ -47,7 +47,16 @@ internal static partial class ApprovalGate
             string.Equals(rule.Server?.Trim(), server, StringComparison.OrdinalIgnoreCase)
             && (rule.Tool?.Trim() == "*" || string.Equals(rule.Tool?.Trim(), tool, StringComparison.Ordinal))
             && rule.Arguments.All(pattern =>
-                arguments.TryGetValue(pattern.Key, out var value) && Glob(pattern.Value, ArgumentText(value))));
+                arguments.TryGetValue(pattern.Key, out var value) && Matches(pattern.Value, value)));
+
+    /// <summary>
+    /// A pattern describes one value: a list or an object (several recipients, say) matches only
+    /// <c>*</c>, so a pattern meant for one address can't let a list that contains it through.
+    /// </summary>
+    private static bool Matches(string pattern, object? value) =>
+        value is JsonElement { ValueKind: JsonValueKind.Array or JsonValueKind.Object }
+            ? pattern.Trim() == "*"
+            : Glob(pattern, ArgumentText(value));
 
     /// <summary>How a rule sees an argument: a string as it is, anything else as its JSON.</summary>
     public static string ArgumentText(object? value) => value switch
@@ -119,6 +128,7 @@ internal static partial class ApprovalGate
             a => SecretKey().IsMatch(a.Key) ? "[hidden]" : a.Value,
             StringComparer.Ordinal);
 
-    [GeneratedRegex("pass(word|phrase)?|secret|token|api[-_]?key|authorization|credential|cookie", RegexOptions.IgnoreCase)]
+    // At the end of the key (api_key, accessToken, client-secret), so max_tokens or passenger stay visible.
+    [GeneratedRegex("(password|passphrase|secrets?|token|api[-_]?key|authorization|credentials?|cookies?)$", RegexOptions.IgnoreCase)]
     private static partial Regex SecretKey();
 }

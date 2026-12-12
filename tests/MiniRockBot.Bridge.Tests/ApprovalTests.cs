@@ -301,18 +301,21 @@ public sealed class ApprovalTests
         var first = IdOf(await CallAsync("send_note", new { text = "one" }));
         var second = IdOf(await CallAsync("send_note", new { text = "two" }));
         var stray = IdOf(await CallAsync("send_note", new { text = "three" }, session: "no-such-session"));
+        var refused = IdOf(await CallAsync("send_note", new { text = "three and a half" }, session: "refused"));
 
         _host.FailNext = 1;
         await DecideAsync(first, "approve");
         Assert.IsEmpty(_host.Events);
 
         await DecideAsync(stray, "reject");
+        await DecideAsync(refused, "reject");
         await DecideAsync(second, "reject");
 
         CollectionAssert.AreEquivalent(new[] { first, second }, _host.Events.Select(e => e.Text[(e.Text.IndexOf("apr-"))..][..12]).ToArray());
         Assert.AreEqual(1, _host.Unknown);
         await DecideAsync(IdOf(await CallAsync("send_note", new { text = "four" })), "reject");
         Assert.AreEqual(1, _host.Unknown, "the unknown session's outcome was not sent again");
+        Assert.AreEqual(1, _host.Refused, "a refused outcome is not sent again");
     }
 
     [TestMethod]
@@ -361,6 +364,9 @@ public sealed class ApprovalTests
         /// <summary>How many of the next events are refused with 503.</summary>
         public int FailNext;
 
+        /// <summary>Events the Host refuses as bad (400).</summary>
+        public int Refused;
+
         /// <summary>Events for a session the Host doesn't have (404).</summary>
         public int Unknown;
 
@@ -376,6 +382,11 @@ public sealed class ApprovalTests
                 if (Interlocked.Decrement(ref FailNext) >= 0)
                     return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
                 var session = body.GetProperty("session").GetString();
+                if (session == "refused")
+                {
+                    Interlocked.Increment(ref Refused);
+                    return Results.BadRequest();
+                }
                 if (session == "no-such-session")
                 {
                     Interlocked.Increment(ref Unknown);

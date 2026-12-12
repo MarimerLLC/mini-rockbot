@@ -65,7 +65,7 @@ internal sealed class ApprovalService(
             return refused;
 
         var approval = (await store.GetAsync(id, ct))!;
-        var arguments = JsonDocument.Parse(approval.ArgumentsJson).RootElement.Clone();
+        var arguments = JsonSerializer.Deserialize<JsonElement>(approval.ArgumentsJson);
         logger.LogInformation("Approval {Id}: approved; running {Server}/{Tool}", id, approval.Server, approval.Tool);
         McpCallResponse result;
         try
@@ -188,9 +188,16 @@ internal sealed class ApprovalService(
                 logger.LogWarning("Approval {Id}: the Host has no session {Session}; the outcome stays with the approval", approval.Id, approval.Session);
                 return true;
             }
-            if (!response.IsSuccessStatusCode)
-                logger.LogWarning("Approval {Id}: the Host answered HTTP {Status}; trying again later", approval.Id, (int)response.StatusCode);
-            return response.IsSuccessStatusCode;
+            if (response.IsSuccessStatusCode)
+                return true;
+            // A refusal that sending again won't change (a bad request, a token the Host doesn't take) is final.
+            var status = (int)response.StatusCode;
+            var final = status is >= 400 and < 500 and not 408 and not 429;
+            logger.LogWarning(final
+                    ? "Approval {Id}: the Host refused the outcome (HTTP {Status}); it stays with the approval"
+                    : "Approval {Id}: the Host answered HTTP {Status}; trying again later",
+                approval.Id, status);
+            return final;
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
         {
@@ -265,7 +272,7 @@ internal sealed class ApprovalService(
         a.ResultJson is null ? null : JsonSerializer.Deserialize<McpCallResponse>(a.ResultJson));
 
     private static ProposalView ProposalView(RuleProposal p) =>
-        new(p.Server, p.Tool, JsonDocument.Parse(p.RuleJson).RootElement.Clone(), p.Count, p.Created);
+        new(p.Server, p.Tool, JsonSerializer.Deserialize<JsonElement>(p.RuleJson), p.Count, p.Created);
 }
 
 /// <summary>The user's approval endpoints, for the Host to pass on; the Host's token only.</summary>

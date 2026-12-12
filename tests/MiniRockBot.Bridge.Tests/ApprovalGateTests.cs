@@ -64,6 +64,12 @@ public sealed class ApprovalGateTests
         Assert.IsNull(ApprovalGate.Match(rules, "calendar", "send_email", Args("""{"to":"pat@example.com"}""")));
         Assert.AreEqual("labels", ApprovalGate.Match(rules, "mail", "label", Args("""{"count":1}"""))?.Name, "a number matches as its JSON");
         Assert.IsNull(ApprovalGate.Match(rules, "mail", "label", Args("""{"count":12}""")));
+
+        var loose = new List<AutonomyRule> { new() { Server = "mail", Tool = "send_email", Arguments = { ["to"] = "*pat@example.com*" } } };
+        Assert.IsNull(ApprovalGate.Match(loose, "mail", "send_email", Args("""{"to":["evil@x.net","pat@example.com"]}""")),
+            "a list is not one value");
+        var any = new List<AutonomyRule> { new() { Server = "mail", Tool = "send_email", Arguments = { ["to"] = "*" } } };
+        Assert.IsNotNull(ApprovalGate.Match(any, "mail", "send_email", Args("""{"to":["a@x.net"]}""")));
     }
 
     [TestMethod]
@@ -104,11 +110,13 @@ public sealed class ApprovalGateTests
     [TestMethod]
     public void Redact_HidesSecretLookingValues()
     {
-        var shown = ApprovalGate.Redact(Args("""{"to":"x","password":"p","apiKey":"k","Authorization":"Bearer t"}"""));
+        var shown = ApprovalGate.Redact(Args("""{"to":"x","password":"p","apiKey":"k","Authorization":"Bearer t","access_token":"a","max_tokens":5}"""));
 
         Assert.AreEqual("x", ((JsonElement)shown["to"]!).GetString());
         Assert.AreEqual("[hidden]", shown["password"]);
         Assert.AreEqual("[hidden]", shown["apiKey"]);
         Assert.AreEqual("[hidden]", shown["Authorization"]);
+        Assert.AreEqual("[hidden]", shown["access_token"]);
+        Assert.AreEqual(5, ((JsonElement)shown["max_tokens"]!).GetInt32(), "not a secret");
     }
 }
