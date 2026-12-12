@@ -258,6 +258,17 @@ public sealed class WatchTests
     }
 
     [TestMethod]
+    public async Task AServerRemovedFromTheConfiguration_EndsItsWatches()
+    {
+        await StartBridgeAsync();
+        var id = await SetAsync();
+        _config.RemovePrefix("Bridge:Servers:notes");
+        _config.Reload();
+        var ended = await EventAsync(TaskOperations.EventKind, id);
+        StringAssert.Contains(ended.Text, "no longer configured");
+    }
+
+    [TestMethod]
     public async Task AResourceTheServerWontAcknowledge_EndsItsWatch()
     {
         await StartBridgeAsync();

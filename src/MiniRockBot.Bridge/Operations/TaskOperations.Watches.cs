@@ -138,8 +138,14 @@ internal sealed partial class TaskOperations
     /// <summary>A session's call that may change what a server serves: its watches won't hear of it as news (#853).</summary>
     public void NoteCall(string? session, string server, string tool)
     {
-        if (!string.IsNullOrWhiteSpace(session))
-            _recentCalls[(session, server.ToLowerInvariant())] = (tool, time.GetUtcNow());
+        if (string.IsNullOrWhiteSpace(session))
+            return;
+        var now = time.GetUtcNow();
+        _recentCalls[(session, server.ToLowerInvariant())] = (tool, now);
+        // Only calls within the grace matter; older ones go.
+        var stale = now - TimeSpan.FromSeconds(Math.Max(60, options.CurrentValue.WatchEchoGraceSeconds));
+        foreach (var old in _recentCalls.Where(c => c.Value.At < stale).ToList())
+            _recentCalls.TryRemove(old);
     }
 
     /// <summary>Whether a connected server lets the bridge watch its resources.</summary>
@@ -203,10 +209,18 @@ internal sealed partial class TaskOperations
         if (_watches.Values.FirstOrDefault(w => w.Op.Session == session && Same(w.Op.Server, server) && w.Spec.Uri == uri) is { } existing)
         {
             var deadline = Earliest(now + days, existing.Op.Created + TimeSpan.FromDays(Math.Max(settings.WatchDays, settings.WatchMaxDays)));
+            if (deadline <= existing.Op.Deadline && deadline <= now + TimeSpan.FromMinutes(1))
+            {
+                return Results.Problem($"Watch {existing.Op.Id} has reached its longest life ({settings.WatchMaxDays} days) and ends now; " +
+                    "stop it and set a new one if it is still needed.", statusCode: StatusCodes.Status409Conflict);
+            }
             var arguments = JsonSerializer.Serialize(spec);
             await store.RenewAsync(existing.Op.Id, arguments, deadline, CancellationToken.None);
-            existing.Spec = spec;
-            existing.Op = existing.Op with { ArgumentsJson = arguments, Deadline = deadline };
+            lock (existing)
+            {
+                existing.Spec = spec;
+                existing.Op = existing.Op with { ArgumentsJson = arguments, Deadline = deadline };
+            }
             logger.LogInformation("Session {Session} set watch {Id} on {Server} {Uri} again", session, existing.Op.Id, server, uri);
             return Results.Ok(new WatchResult($"Watch {existing.Op.Id} was set already; it now has these instructions and runs until " +
                 $"{deadline.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC."));
@@ -307,6 +321,11 @@ internal sealed partial class TaskOperations
                 var opened = time.GetUtcNow();
                 using (var lease = connections.Lease(stream.Server))
                 {
+                    if (lease is null && SettingsOf(stream.Server) is null)
+                    {
+                        await EndServerWatchesAsync(stream.Server, $"MCP server '{stream.Server}' is no longer configured");
+                        continue;
+                    }
                     if (lease is null)
                     {
                         // Not connected: try again later; the catch-up after reconnecting finds what changed.
@@ -315,7 +334,7 @@ internal sealed partial class TaskOperations
                         continue;
                     }
                     end = OffersWatches(lease.Server.Client)
-                        ? await ListenOnceAsync(stream, lease.Server, uris, ct)
+                        ? await ListenOnceAsync(stream, lease.Server, uris, wake, ct)
                         : StreamEnd.Unsupported;
                 }
 
@@ -363,10 +382,12 @@ internal sealed partial class TaskOperations
     }
 
     /// <summary>One opening of a server's stream, until it ends.</summary>
-    private async Task<StreamEnd> ListenOnceAsync(ListenStream stream, ConnectedServer server, List<string> uris, CancellationToken ct)
+    /// <param name="wake">Completes when what is watched changed since <paramref name="uris"/> was read: the stream reopens.</param>
+    private async Task<StreamEnd> ListenOnceAsync(ListenStream stream, ConnectedServer server, List<string> uris, Task wake, CancellationToken ct)
     {
         var requested = uris.ToHashSet(StringComparer.Ordinal);
-        var catchUp = _watches.Values.Where(w => Same(w.Op.Server, server.Name)).ToList();
+        // A watch set after uris was read isn't in this opening; the reopen its set asked for takes it up.
+        var catchUp = _watches.Values.Where(w => Same(w.Op.Server, server.Name) && requested.Contains(w.Spec.Uri)).ToList();
         var id = $"mrbw_{Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8))}";
         using var current = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var ack = stream.Begin(current, id);
@@ -383,7 +404,9 @@ internal sealed partial class TaskOperations
             }, current.Token);
 
             var ackTimeout = Task.Delay(TimeSpan.FromSeconds(Math.Max(1, options.CurrentValue.ListenAckSeconds)), time, current.Token);
-            var first = await Task.WhenAny(listen, ack, ackTimeout);
+            var first = await Task.WhenAny(listen, ack, ackTimeout, wake);
+            if (first == wake)
+                return StreamEnd.Recycled;
             if (first != ack)
             {
                 var (end, failure) = first == listen
@@ -412,9 +435,9 @@ internal sealed partial class TaskOperations
 
             var maxAge = Task.Delay(TimeSpan.FromMinutes(Math.Max(0.01, options.CurrentValue.ListenMaxMinutes)), time, current.Token);
             var replaced = WaitReplacedAsync(server.Name, server.Client, current.Token);
-            var done = await Task.WhenAny(listen, maxAge, replaced);
+            var done = await Task.WhenAny(listen, maxAge, replaced, wake);
             ct.ThrowIfCancellationRequested();
-            if (current.IsCancellationRequested)
+            if (current.IsCancellationRequested || done == wake)
                 return StreamEnd.Recycled;
             if (done == listen)
             {
@@ -587,7 +610,8 @@ internal sealed partial class TaskOperations
                 return;
             }
             await store.SetRemoteAsync(watch.Op.Id, hash, CancellationToken.None);
-            watch.Op = watch.Op with { Remote = hash };
+            lock (watch)
+                watch.Op = watch.Op with { Remote = hash };
             if (echo is null)
                 logger.LogInformation("MCP {Server} {Uri} changed; told session {Session} (watch {Id})", watch.Op.Server, watch.Spec.Uri, watch.Op.Session, watch.Op.Id);
             else
@@ -700,7 +724,10 @@ internal sealed partial class TaskOperations
     private async Task HandOverWatchesAsync(string from, string to)
     {
         foreach (var watch in _watches.Values.Where(w => w.Op.Session == from))
-            watch.Op = watch.Op with { Session = to };
+        {
+            lock (watch)
+                watch.Op = watch.Op with { Session = to };
+        }
         var repeats = _watches.Values.Where(w => w.Op.Session == to)
             .GroupBy(w => (w.Op.Server.ToLowerInvariant(), w.Spec.Uri))
             .SelectMany(g => g.OrderBy(w => w.Op.Created).Skip(1))
