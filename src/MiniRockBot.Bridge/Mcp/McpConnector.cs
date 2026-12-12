@@ -94,8 +94,9 @@ internal sealed class McpConnector(
             var known = connections.TryGetConfig(name, out var current);
             if (!known || current!.Signature() != settings.Signature())
                 work.Add(ConnectAsync(name, settings, ct));
-            // Not retried while it waits for the user: a refused refresh token stays refused.
-            else if (!connections.TryGet(name, out _) && !oauth.IsRequired(name))
+            // While it waits for the user, only rarely: a refused refresh token stays refused, but a
+            // refresh that failed because the authorization server was down deserves another try.
+            else if (!connections.TryGet(name, out _) && (!oauth.IsRequired(name) || oauth.TakeRetry(name)))
                 work.Add(ConnectAsync(name, settings, ct, onlyIfDisconnected: true));
             else if (_stale.TryRemove(name, out _) || time.GetUtcNow() - _lastCheck.GetValueOrDefault(name) >= refreshAfter)
                 work.Add(RefreshAsync(name, ct));

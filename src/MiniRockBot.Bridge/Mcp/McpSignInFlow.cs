@@ -138,7 +138,9 @@ internal sealed class McpSignInFlow(
 
             // Signed in, not connected. If the server refused the new tokens it needs the user again;
             // otherwise the tokens are good and the sweep keeps trying.
-            return failure = oauth.IsRequired(name)
+            return failure = current is null || !current.UsesOAuth || McpOAuthTokenStore.KeyFor(current) != McpOAuthTokenStore.KeyFor(settings)
+                ? $"The configuration of '{name}' changed during the sign-in, so its tokens no longer apply. Start the sign-in again."
+                : oauth.IsRequired(name)
                 ? $"The sign-in finished, but '{name}' didn't accept it. Sign in again."
                 : $"The sign-in finished, but the bridge couldn't connect to '{name}' yet ({connector.LastError(name) ?? "unknown error"}). " +
                   "It keeps retrying; no new sign-in is needed.";
@@ -164,6 +166,8 @@ internal sealed class McpSignInFlow(
     /// </summary>
     private static async Task AuthorizeAsync(PendingSignIn signIn, IClientTransport transport, CancellationToken ct)
     {
+        // The transport owns its HttpClient; it lives only as long as this sign-in.
+        await using var owned = transport as IAsyncDisposable;
         await using var session = await transport.ConnectAsync(ct);
         try
         {

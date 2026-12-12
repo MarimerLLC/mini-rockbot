@@ -260,6 +260,24 @@ public sealed class McpOAuthTests
     }
 
     [TestMethod]
+    public async Task RefreshThatFailedWhileTheAuthorizationServerWasDown_IsTriedAgainLater()
+    {
+        UseOAuth();
+        _config.Set("Bridge:SignedOutRetryMinutes", "0.05");
+        StartBridge();
+        await SignInAsync();
+
+        _auth.ExpireAccessTokens();
+        _auth.TokenEndpointDown = true;
+        Assert.AreEqual("sign-in-required", (await CallAsync()).Error);
+
+        _auth.TokenEndpointDown = false;
+        await Until(async () => (await ListedAsync())!.Connected, "the slow retry reconnects with the stored refresh token");
+        Assert.IsFalse((await CallAsync()).IsError);
+        Assert.AreEqual(1, _auth.CodeGrants, "no new sign-in");
+    }
+
+    [TestMethod]
     public async Task DynamicRegistration_HappensOnlyForTheSignIn_AndIsKeptWithTheTokens()
     {
         UseOAuth(clientId: null);

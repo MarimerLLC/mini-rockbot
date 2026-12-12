@@ -44,6 +44,9 @@ internal sealed class FakeOAuthServer
     /// </summary>
     public bool Unavailable { get; set; }
 
+    /// <summary>When set, the token endpoint answers 503, as an authorization server that is briefly down would.</summary>
+    public bool TokenEndpointDown { get; set; }
+
     /// <summary>Accepts <paramref name="token"/> as a bearer, as a personal access token would be.</summary>
     public void AcceptStaticToken(string token) => _accessTokens[token] = 0;
 
@@ -131,6 +134,8 @@ internal sealed class FakeOAuthServer
 
         app.MapPost("/token", async (HttpContext context) =>
         {
+            if (TokenEndpointDown)
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             var form = await context.Request.ReadFormAsync();
             switch (form["grant_type"].ToString())
             {

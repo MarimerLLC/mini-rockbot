@@ -35,14 +35,15 @@ public static class SignInEndpoints
 
         app.MapGet(CallbackPath, async (HttpContext context, IConfiguration configuration, IHttpClientFactory clients) =>
         {
-            var q = context.Request.Query;
+            // Absent stays null: an empty iss would be checked against the issuer and fail.
+            string? Q(string key) => context.Request.Query[key].ToString() is { Length: > 0 } value ? value : null;
             var callback = new
             {
-                state = q["state"].ToString(),
-                code = q["code"].ToString(),
-                iss = q["iss"].ToString(),
-                error = q["error"].ToString(),
-                errorDescription = q["error_description"].ToString(),
+                state = Q("state"),
+                code = Q("code"),
+                iss = Q("iss"),
+                error = Q("error"),
+                errorDescription = Q("error_description"),
             };
             string message;
             try
@@ -53,7 +54,8 @@ public static class SignInEndpoints
                     ? (string?)outcome?["message"] ?? "The sign-in ended without a message."
                     : $"The bridge answered HTTP {(int)response.StatusCode}.";
             }
-            catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException)
+            catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException
+                                       || (ex is TaskCanceledException && !context.RequestAborted.IsCancellationRequested))
             {
                 message = "The bridge could not be reached; start the sign-in again.";
             }
@@ -76,6 +78,10 @@ public static class SignInEndpoints
         catch (HttpRequestException ex)
         {
             return Results.Problem($"The bridge could not be reached: {ex.Message}", statusCode: StatusCodes.Status502BadGateway);
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Results.Problem("The bridge did not answer in time.", statusCode: StatusCodes.Status504GatewayTimeout);
         }
     }
 

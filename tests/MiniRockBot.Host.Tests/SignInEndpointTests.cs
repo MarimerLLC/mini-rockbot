@@ -80,6 +80,22 @@ public sealed class SignInEndpointTests
     }
 
     [TestMethod]
+    public async Task TheCallback_LeavesAbsentParametersOut()
+    {
+        // An authorization server that sends no iss: an empty one would fail the issuer check.
+        _bridge.Reply = """{"server":"notes","signedIn":true,"message":"ok"}""";
+        using var browser = _factory.CreateClient();
+
+        using var response = await browser.GetAsync("/mcp-oauth/callback?code=c1&state=s1");
+
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        var body = JsonNode.Parse(_bridge.Requests.Single().Body)!;
+        Assert.IsNull(body["iss"]);
+        Assert.IsNull(body["error"]);
+        Assert.AreEqual("c1", (string?)body["code"]);
+    }
+
+    [TestMethod]
     public async Task Start_AsksTheBridge_ToSendTheBrowserBackToThisHost()
     {
         _bridge.Reply = """{"server":"notes","signInId":"i","authorizationUrl":"https://as.example/authorize?state=s"}""";

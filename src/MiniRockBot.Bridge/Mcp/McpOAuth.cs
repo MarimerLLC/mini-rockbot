@@ -25,8 +25,9 @@ internal sealed class McpOAuth(IOptionsMonitor<BridgeOptions> options, ILogger<M
 
     private McpOAuthTokenStore? _tokens;
 
-    /// <summary>Servers that refuse the bridge until the user signs in.</summary>
-    private readonly ConcurrentDictionary<string, byte> _required = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Servers that refuse the bridge until the user signs in, with when they were last tried.</summary>
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _required = new(StringComparer.OrdinalIgnoreCase);
+
 
     /// <summary>How each server's last sign-in ended, when it didn't connect.</summary>
     private readonly ConcurrentDictionary<string, string> _outcomes = new(StringComparer.OrdinalIgnoreCase);
@@ -43,6 +44,14 @@ internal sealed class McpOAuth(IOptionsMonitor<BridgeOptions> options, ILogger<M
 
     public bool IsRequired(string name) => _required.ContainsKey(name);
 
+    /// <summary>Whether to try a server that needs the user once more; true at most every <c>SignedOutRetryMinutes</c>.</summary>
+    public bool TakeRetry(string name)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return _required.TryGetValue(name, out var since) && now - since >= TimeSpan.FromMinutes(Math.Max(0.05, options.CurrentValue.SignedOutRetryMinutes))
+            && _required.TryUpdate(name, now, since);
+    }
+
     public string? Outcome(string name) => _outcomes.GetValueOrDefault(name);
 
     public void SetOutcome(string name, string? outcome)
@@ -55,7 +64,7 @@ internal sealed class McpOAuth(IOptionsMonitor<BridgeOptions> options, ILogger<M
 
     public void MarkRequired(string name)
     {
-        if (_required.TryAdd(name, 0))
+        if (_required.TryAdd(name, DateTimeOffset.UtcNow))
             logger.LogWarning("MCP server {Name} needs the user to sign in (OAuth); it stays unavailable until they do", name);
     }
 
@@ -188,6 +197,8 @@ internal sealed class PendingSignIn(string serverName, Uri redirectUri, DateTime
             oauth.SignInsByState.TryRemove(new KeyValuePair<string, PendingSignIn>(_state, this));
         _challenge.TrySetCanceled();
         _finished.TrySetResult(failure);
+        _expiry.Dispose();
+        _cancel.Dispose();
     }
 
     private static string? QueryParameter(Uri uri, string name)

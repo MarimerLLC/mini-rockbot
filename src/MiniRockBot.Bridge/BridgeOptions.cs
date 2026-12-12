@@ -29,6 +29,12 @@ public sealed class BridgeOptions
 
     /// <summary>How long the user has to finish an OAuth sign-in in the browser.</summary>
     public double SignInMinutes { get; set; } = 10;
+
+    /// <summary>
+    /// How often a server that needs a new sign-in is tried anyway, while it still has tokens: a
+    /// refresh can fail because the authorization server was down, not only because the grant was revoked.
+    /// </summary>
+    public double SignedOutRetryMinutes { get; set; } = 10;
 }
 
 /// <summary>Where one model alias's calls go, and with which key.</summary>
