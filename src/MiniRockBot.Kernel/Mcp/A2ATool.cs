@@ -47,12 +47,15 @@ public sealed class A2AInbound(IA2AReplies? bridge)
         return "Asked. Its answer comes to this session as a new message; end your turn now.";
     }
 
-    /// <summary>Sends a finished run's reply to its caller; false when nobody waits for it.</summary>
+    /// <summary>
+    /// Sends a finished run's reply to its caller; false when nobody waits for it, or the run didn't
+    /// take the caller's request (an approval's result, say: that is for the user).
+    /// </summary>
     public async Task<bool> ReplyAsync(SessionInfo session, TurnResult result, CancellationToken ct)
     {
         if (_asked.TryRemove(result.RunId, out _))
             return true;
-        return bridge is not null
+        return bridge is not null && result.InputKinds.Contains(InputKinds.A2ARequest)
             && await bridge.ReplyAsync(session.Id, result.Error is null ? "completed" : "failed", result.Outcome ?? "(no answer)", ct);
     }
 }

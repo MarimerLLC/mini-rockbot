@@ -78,10 +78,10 @@ internal sealed class InboundA2A(
             await _app.StopAsync(ct);
     }
 
-    /// <summary>The session for a caller's context: its own, so callers never share a conversation.</summary>
+    /// <summary>The session for a caller's context: its own, so callers never share a conversation (the hash covers both).</summary>
     public static string SessionId(string caller, string contextId) =>
         $"a2a-{new string([.. caller.ToLowerInvariant().Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-')])}-" +
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(contextId)))[..12];
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{caller.ToLowerInvariant()}\n{contextId}")))[..16];
 
     /// <summary>The Host's reply for a session's open task: false when no caller waits on it.</summary>
     public bool Reply(string session, string state, string text)
@@ -135,6 +135,7 @@ internal sealed class InboundA2A(
         _taskCallers[context.TaskId] = caller;
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(requestCt, lifetime.ApplicationStopping);
         var minutes = Math.Max(0.01, options.CurrentValue.Inbound.ReplyTimeoutMinutes);
+        var open = false;
         try
         {
             await updater.StartWorkAsync(null, null, cts.Token);
@@ -153,6 +154,7 @@ internal sealed class InboundA2A(
                 Failed => updater.FailAsync(message, null, cts.Token),
                 _ => updater.CompleteAsync(message, null, cts.Token),
             });
+            open = state == InputRequired;
         }
         catch (TimeoutException)
         {
@@ -161,6 +163,9 @@ internal sealed class InboundA2A(
         finally
         {
             _pending.TryRemove(new KeyValuePair<string, Pending>(session, pending));
+            // Only a task waiting for the caller's answer can be continued.
+            if (!open)
+                _taskCallers.TryRemove(context.TaskId, out _);
         }
     }
 

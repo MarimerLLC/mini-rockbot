@@ -159,6 +159,21 @@ public sealed class InboundA2ATests
         await Assert.ThrowsAsync<A2AException>(() => Client(OtherKey).SendMessageAsync(follow));
         Assert.HasCount(1, Requests());
         Assert.AreNotEqual(InboundA2A.SessionId("peer", "ctx-3"), InboundA2A.SessionId("other", "ctx-3"));
+        Assert.AreNotEqual(InboundA2A.SessionId("team.bot", "ctx-3"), InboundA2A.SessionId("team-bot", "ctx-3"), "names that read alike");
+    }
+
+    [TestMethod]
+    public async Task AFinishedTask_CantBeContinued()
+    {
+        var client = Client();
+        var task = (await client.SendMessageAsync(Send("Anything?", contextId: "ctx-4"))).Task!;
+        await ReplyAsync((await RequestAsync()).Session!, "completed", "Nothing.");
+        await StateAsync(client, task.Id, TaskState.Completed);
+
+        var follow = Send("And now?", task.Id, task.ContextId);
+        follow.Configuration = null;
+        await Assert.ThrowsAsync<A2AException>(() => client.SendMessageAsync(follow));
+        Assert.HasCount(1, Requests());
     }
 
     [TestMethod]

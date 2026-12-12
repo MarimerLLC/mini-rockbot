@@ -277,7 +277,9 @@ token; unknown callers are refused:
 
 A caller's conversation (its `contextId`) is a session of its own, of kind `a2a`; its message is
 labelled as that agent's words, not yours, so it is never your instruction or approval, and
-anything consequential it leads to waits for your approval as usual. The run's reply is the
+anything consequential it leads to waits for your approval as usual. What only reads doesn't wait:
+a caller can have the agent look in its memory, workspace or read-only tools and answer from them,
+so add only callers you trust with what the agent can read. The run's reply is the
 answer to the caller's task. The model can ask the caller for something first (`a2a_reply`); the
 caller's answer continues the same session. A task waits up to `ReplyTimeoutMinutes` (default 30)
 for its answer, and the open ones are lost if the bridge restarts. A reply that comes after the

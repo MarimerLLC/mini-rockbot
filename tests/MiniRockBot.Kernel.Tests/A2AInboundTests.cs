@@ -42,9 +42,20 @@ public sealed class A2AInboundTests
     [TestMethod]
     public async Task AFailedRun_FailsTheCallersTask()
     {
-        await new A2AInbound(_bridge).ReplyAsync(Session(SessionKinds.A2A), new TurnResult("r2", [], null, null, "the model was unavailable"), CancellationToken.None);
+        await new A2AInbound(_bridge).ReplyAsync(Session(SessionKinds.A2A),
+            new TurnResult("r2", [InputKinds.A2ARequest], null, null, "the model was unavailable"), CancellationToken.None);
 
         Assert.AreEqual(("a2a-peer-abc", "failed", "The run failed: the model was unavailable"), _bridge.Sent.Single());
+    }
+
+    [TestMethod]
+    public async Task ARunThatDidntTakeTheCallersRequest_DoesntAnswerIt()
+    {
+        var sent = await new A2AInbound(_bridge).ReplyAsync(Session(SessionKinds.A2A),
+            new TurnResult("r3", [InputKinds.ApprovalResult], "The email went out.", null, null), CancellationToken.None);
+
+        Assert.IsFalse(sent, "an approval's result is for the user's feed");
+        Assert.IsEmpty(_bridge.Sent);
     }
 
     private sealed class Replies : IA2AReplies
