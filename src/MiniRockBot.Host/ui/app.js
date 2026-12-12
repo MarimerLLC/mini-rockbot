@@ -236,8 +236,13 @@ async function openThread(thread) {
   const box = $("messages");
   box.replaceChildren(el("p", { class: "muted" }, "Loading…"));
   try {
-    const response = await api(`/agui/threads/${encodeURIComponent(thread.id)}/messages`);
-    const history = response.status === 404 ? [] : await response.json();
+    let history = [];
+    if (!thread.isNew) {
+      const response = await api(`/agui/threads/${encodeURIComponent(thread.id)}/messages`);
+      history = response.status === 404 ? [] : await response.json();
+    }
+    // Another thread was opened while this one loaded.
+    if (state.thread !== thread) return;
     box.replaceChildren(...history.map(m => m.role === "user" ? el("div", { class: "msg user" }, m.text) : rich(m.text)));
     if (!history.length) box.append(el("p", { class: "muted" }, "No messages yet."));
     const firstUser = history.find(m => m.role === "user");
@@ -287,6 +292,8 @@ $("composer").addEventListener("submit", async e => {
     const response = await api("/agui", { method: "POST", json: input, headers: { Accept: "text/event-stream" } });
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `HTTP ${response.status}`);
     for await (const { data: ev } of sse(response)) {
+      // The user opened another thread: the run goes on, and this one's history shows it later.
+      if (state.thread !== thread) continue;
       const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
       switch (ev.type) {
         case "TEXT_MESSAGE_START": {
@@ -323,7 +330,7 @@ $("composer").addEventListener("submit", async e => {
     }
     thread.isNew = false;
   } catch (error) {
-    if (!(error instanceof Unauthorized)) box.insertBefore(el("p", { class: "error" }, String(error.message || error)), status);
+    if (!(error instanceof Unauthorized) && state.thread === thread) box.insertBefore(el("p", { class: "error" }, String(error.message || error)), status);
   } finally {
     status.remove();
     state.sending = false;
