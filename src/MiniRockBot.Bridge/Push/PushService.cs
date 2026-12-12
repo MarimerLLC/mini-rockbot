@@ -45,22 +45,44 @@ internal sealed class PushService(IHttpClientFactory clients, IOptionsMonitor<Br
     public const string HttpClientName = "push";
 
     private readonly Lock _gate = new();
-    private readonly Queue<DateTimeOffset> _recent = new();
+    private readonly List<DateTimeOffset> _recent = [];
 
     private PushSettings Settings => options.CurrentValue.Push;
 
     /// <summary>Tells the user a call waits for them.</summary>
-    public Task ApprovalAsync(string id, string server, string tool, string effect, string? session,
+    /// <remarks>Async all through, so a failure here stays in this task, which callers don't wait for.</remarks>
+    public async Task ApprovalAsync(string id, string server, string tool, string effect, string? session,
         IReadOnlyDictionary<string, object?> shownArguments, CancellationToken ct)
     {
-        var text = $"{server}/{tool} ({effect}) waits for your approval{(session is null ? "" : $", from session {session}")}.";
-        if (Settings.IncludeArguments)
+        await Task.Yield();
+        try
         {
-            var arguments = JsonSerializer.Serialize(shownArguments);
-            text += $"\n{(arguments.Length > 1500 ? arguments[..1500] + "…" : arguments)}";
+            var text = $"{server}/{tool} ({effect}) waits for your approval{(session is null ? "" : $", from session {session}")}.";
+            var commands = $"\nminirockbot approve {id}  ·  minirockbot reject {id}";
+            if (Settings.IncludeArguments)
+                text += "\n" + Cut(JsonSerializer.Serialize(shownArguments), MaxBytes - 600);
+            await TrySendAsync(ApprovalTopic, $"Approve {server}/{tool}?", text + commands, 4, ["lock"], ct);
         }
-        text += $"\nminirockbot approve {id}  ·  minirockbot reject {id}";
-        return TrySendAsync(ApprovalTopic, $"Approve {server}/{tool}?", text, 4, ["lock"], ct);
+        catch (Exception ex)
+        {
+            logger.LogWarning("The push for approval {Id} failed: {Error}", id, ex.Message);
+        }
+    }
+
+    /// <summary>The most ntfy takes as a message; it refuses or attaches a longer one.</summary>
+    internal const int MaxBytes = 4096;
+
+    /// <summary>Text cut to at most <paramref name="bytes"/> UTF-8 bytes, on a character boundary, marked when cut.</summary>
+    internal static string Cut(string text, int bytes)
+    {
+        if (System.Text.Encoding.UTF8.GetByteCount(text) <= bytes)
+            return text;
+        var length = text.Length;
+        while (length > 0 && System.Text.Encoding.UTF8.GetByteCount(text.AsSpan(0, length)) > bytes - 3)
+            length = length * 9 / 10;
+        if (length > 0 && char.IsHighSurrogate(text[length - 1]))
+            length--;
+        return text[..length] + "…";
     }
 
     /// <summary>Tells the user the bridge proposes a rule; they decide whether to add it.</summary>
@@ -78,14 +100,13 @@ internal sealed class PushService(IHttpClientFactory clients, IOptionsMonitor<Br
             return new NotifyResponse(false, "No push channel is configured, so the user can't be notified this way. Say it in your reply instead.");
 
         var limit = Math.Max(1, Settings.NotifyPerHour);
+        var slot = time.GetUtcNow();
         lock (_gate)
         {
-            var now = time.GetUtcNow();
-            while (_recent.Count > 0 && now - _recent.Peek() > TimeSpan.FromHours(1))
-                _recent.Dequeue();
+            _recent.RemoveAll(t => slot - t > TimeSpan.FromHours(1));
             if (_recent.Count >= limit)
                 return new NotifyResponse(false, $"Not sent: {limit} notifications have gone out in the last hour, the most allowed. Say it in your reply instead.");
-            _recent.Enqueue(now);
+            _recent.Add(slot);
         }
 
         var priority = request.Priority?.Trim().ToLowerInvariant() switch
@@ -97,9 +118,17 @@ internal sealed class PushService(IHttpClientFactory clients, IOptionsMonitor<Br
         };
         var message = request.Message.Trim();
         var sent = await TrySendAsync(Settings.Topic, string.IsNullOrWhiteSpace(request.Title) ? "mini-rockbot" : request.Title.Trim(),
-            message.Length > 4000 ? message[..4000] + "…" : message, priority, [], ct);
+            Cut(message, MaxBytes - 200), priority, [], ct);
         if (sent)
+        {
             logger.LogInformation("notify_user from session {Session}: sent", request.Session);
+        }
+        else
+        {
+            // Nothing went out, so it doesn't count against the hour.
+            lock (_gate)
+                _recent.Remove(slot);
+        }
         return sent
             ? new NotifyResponse(true, "Sent to the user's phone.")
             : new NotifyResponse(false, "The push server could not be reached, so it was not sent. Say it in your reply instead.");

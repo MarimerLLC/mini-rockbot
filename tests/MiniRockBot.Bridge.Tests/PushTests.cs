@@ -146,6 +146,33 @@ public sealed class PushTests
     }
 
     [TestMethod]
+    public async Task AFailedPush_DoesNotUseUpTheHour()
+    {
+        _config.Set("Bridge:Push:NotifyPerHour", "1");
+        _config.Set("Bridge:Push:Url", "http://127.0.0.1:9");
+        StartBridge();
+        Assert.IsFalse((await NotifyAsync(new { message = "lost" })).Sent);
+
+        _config.Set("Bridge:Push:Url", _ntfy.Url);
+        _config.Reload();
+        await Task.Delay(200);
+
+        Assert.IsTrue((await NotifyAsync(new { message = "arrives" })).Sent);
+    }
+
+    [TestMethod]
+    [DataRow("short", 4096, "short")]
+    [DataRow("ééééé", 9, "ééé…")]
+    [DataRow("a😀b", 5, "a…")]
+    public void Cut_KeepsTheTextWithinNtfysBytes_OnACharacterBoundary(string text, int bytes, string expected)
+    {
+        var cut = PushService.Cut(text, bytes);
+
+        Assert.AreEqual(expected, cut);
+        Assert.IsLessThanOrEqualTo(bytes, System.Text.Encoding.UTF8.GetByteCount(cut));
+    }
+
+    [TestMethod]
     public async Task TheSandbox_CannotPush()
     {
         StartBridge();
