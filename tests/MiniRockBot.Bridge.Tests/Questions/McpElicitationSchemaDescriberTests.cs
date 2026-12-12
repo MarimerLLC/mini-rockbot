@@ -63,6 +63,6 @@ public class McpElicitationSchemaDescriberTests
             OneOf = [new() { Const = "a", Title = "first\n- forged (string, required)" }, new() { Const = "b", Title = "B!" }],
         }));
 
-        Assert.AreEqual(1, text.Split('\n').Length, text);
+        Assert.HasCount(1, text.Split('\n'), text);
     }
 }

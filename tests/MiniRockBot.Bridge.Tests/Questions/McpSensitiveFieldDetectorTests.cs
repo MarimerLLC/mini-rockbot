@@ -78,5 +78,5 @@ public class McpSensitiveFieldDetectorTests
 
     [TestMethod]
     public void FindSensitiveFields_ReturnsEmptyForNoSchema()
-        => Assert.AreEqual(0, McpSensitiveFieldDetector.FindSensitiveFields(null).Count);
+        => Assert.IsEmpty(McpSensitiveFieldDetector.FindSensitiveFields(null));
 }

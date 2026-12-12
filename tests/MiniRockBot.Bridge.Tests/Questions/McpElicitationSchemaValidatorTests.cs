@@ -55,7 +55,7 @@ public class McpElicitationSchemaValidatorTests
         });
 
         Assert.IsTrue(result.IsValid, string.Join("; ", result.Errors));
-        Assert.AreEqual(3, result.Content.Count);
+        Assert.HasCount(3, result.Content);
     }
 
     [TestMethod]
@@ -234,7 +234,7 @@ public class McpElicitationSchemaValidatorTests
         });
 
         Assert.IsTrue(result.IsValid);
-        Assert.AreEqual(0, result.Content.Count);
+        Assert.IsEmpty(result.Content);
         CollectionAssert.AreEquivalent(new[] { "anything" }, result.IgnoredFields.ToArray());
     }
 }

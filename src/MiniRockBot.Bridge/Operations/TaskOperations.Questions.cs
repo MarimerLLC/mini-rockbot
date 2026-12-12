@@ -502,7 +502,8 @@ internal sealed partial class TaskOperations
     /// <summary>A call ended: its questions have nothing left to wait for.</summary>
     private async Task EndQuestionsOfAsync(string call)
     {
-        foreach (var question in (await store.QuestionsOfAsync(call, CancellationToken.None)).Where(q => q.IsRunning))
+        // One being answered right now ends as answered: the answer is what let the call end.
+        foreach (var question in (await store.QuestionsOfAsync(call, CancellationToken.None)).Where(q => q.IsRunning && !_answering.ContainsKey(q.Id)))
             await EndQuestionAsync(question, OperationStatus.Cancelled, "its call ended");
     }
 
