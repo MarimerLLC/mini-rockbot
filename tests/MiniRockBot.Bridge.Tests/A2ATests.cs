@@ -330,6 +330,20 @@ public sealed class A2ATests
     }
 
     [TestMethod]
+    public async Task AnAnswerThatCantBeSent_IsRefusedBeforeTheUserIsAskedToApproveIt()
+    {
+        _agent.SlowSeconds = 30;
+        StartBridge();
+        var working = (await SendAsync("research slowly")).Operation!;
+        _config.Set("Bridge:Agents:helper:Effect", "writes");
+        _config.Reload();
+
+        Assert.AreEqual("not-waiting", (await SendAsync("emea", operation: working)).Error);
+        Assert.AreEqual("unknown-operation", (await SendAsync("emea", operation: "op-nothere")).Error);
+        Assert.AreEqual("waiting-for-approval", (await SendAsync("hello")).Error, "a new message still asks");
+    }
+
+    [TestMethod]
     public async Task WhileTheAgentWaits_TheDeadlineIsPaused()
     {
         _config.Set("Bridge:Agents:helper:TaskTimeoutMinutes", "0.02");

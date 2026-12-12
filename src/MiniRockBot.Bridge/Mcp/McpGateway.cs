@@ -160,13 +160,17 @@ internal sealed class McpGateway(
             return McpCallResponse.Fail("unknown-tool",
                 $"A2A agent '{name}' takes messages only: tool \"send\" with {{\"message\": \"...\"}}, and \"operation\" to answer its input request.");
         logger.LogInformation("A2A message to {Agent} from {Caller} for session {Session} run {Run}", name, caller, request.Session, request.Run);
+        // An answer to the agent's input request continues its task.
+        var operation = arguments.TryGetValue("operation", out var id) && id is not null && ApprovalGate.ArgumentText(id) is { Length: > 0 } given
+            ? given.Trim() : null;
+        var message = arguments.TryGetValue("message", out var text) && text is not null ? ApprovalGate.ArgumentText(text) : "";
+        if (operation is not null && await operations.A2AAnswerProblemAsync(name, operation, message, request.Session, ct) is { } refused)
+            return refused;
         if (!approved && await GateAsync(name, toolName, agent.Effect, arguments, request, caller,
                 $"A message to A2A agent {name} may lead it to act ({agent.Effect})", ct) is { } waiting)
             return waiting;
-        var message = arguments.TryGetValue("message", out var text) && text is not null ? ApprovalGate.ArgumentText(text) : "";
-        // An answer to the agent's input request continues its task.
-        return arguments.TryGetValue("operation", out var id) && id is not null && ApprovalGate.ArgumentText(id) is { Length: > 0 } operation
-            ? await operations.ContinueA2AAsync(name, agent, operation.Trim(), message, request.Session, ct)
+        return operation is not null
+            ? await operations.ContinueA2AAsync(name, agent, operation, message, request.Session, ct)
             : await operations.SendA2AAsync(name, agent, message, request.Session, request.Run, caller, ct);
     }
 
