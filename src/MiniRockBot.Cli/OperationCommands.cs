@@ -33,11 +33,13 @@ internal sealed class OperationsCommand : AsyncCommand<OperationsCommand.Setting
                 var detail = status == "running"
                     ? $"started {when}, deadline {DateTimeOffset.Parse((string)op["deadline"]!).ToLocalTime():HH:mm}"
                     : $"started {when}{((string?)op["reason"] is { } reason ? $"; {reason}" : "")}";
+                var what = (string?)op["kind"] != "question" ? $"{op["server"]}/{op["tool"]}"
+                    : (string?)op["server"] is { Length: > 0 } server ? $"question from {server}/{op["tool"]}" : "question from the agent";
                 AnsiConsole.MarkupLine($"[bold]{Markup.Escape((string?)op["id"] ?? "")}[/] {Markup.Escape(status)} " +
-                    $"{Markup.Escape($"{op["server"]}/{op["tool"]}")} [grey]({Markup.Escape($"{detail}; session {op["session"]}")})[/]");
+                    $"{Markup.Escape(what)} [grey]({Markup.Escape($"{detail}; session {op["session"]}")})[/]");
             }
             if (!settings.All)
-                AnsiConsole.MarkupLine("[grey]minirockbot cancel <ID> stops one; its session is told.[/]");
+                AnsiConsole.MarkupLine("[grey]minirockbot cancel <ID> stops one (its session is told); minirockbot answer <ID> answers a question.[/]");
             return 0;
         });
     }
