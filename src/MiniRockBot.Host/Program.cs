@@ -49,7 +49,9 @@ builder.Services.AddSingleton<Compactor>();
 builder.Services.AddSingleton<HistoryMirror>();
 builder.Services.AddSingleton<AgentLoop>();
 builder.Services.AddSingleton<Notifier>();
-builder.Services.AddSingleton<SessionRunner>();
+builder.Services.AddSingleton<SessionRunner>(sp => ActivatorUtilities.CreateInstance<SessionRunner>(sp,
+    // A background run hands its operations to its parent when it ends; without a bridge there are none.
+    McpBridge(sp) is { } owners ? [owners] : []));
 builder.Services.AddSingleton<Scheduler>();
 builder.Services.AddHostedService<KernelService>();
 // A sign-in's start and callback each wait up to a minute at the bridge.
