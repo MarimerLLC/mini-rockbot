@@ -33,6 +33,20 @@ public sealed class PromptBuilder
             Today is {today:dddd, d MMMM yyyy} in the user's home time zone ({_homeZone.Id}).
             This is a {session.Kind} session.
             """;
+        if (session.Summary is not null)
+        {
+            system += $"""
+
+
+                # Earlier in this session
+
+                The older messages of this session were compacted into the summary below. The full
+                history is in {HistoryMirror.PathFor(session.Id)} in the workspace, one JSON message
+                per line; search it when you need an exact detail.
+
+                {session.Summary.Trim()}
+                """;
+        }
 
         var messages = new List<ChatMessage> { new(ChatRole.System, system) };
         foreach (var stored in history)
