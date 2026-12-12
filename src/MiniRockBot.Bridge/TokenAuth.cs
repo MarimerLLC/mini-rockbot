@@ -33,6 +33,14 @@ public static class TokenAuth
         {
             var options = context.HttpContext.RequestServices.GetRequiredService<IOptionsMonitor<BridgeOptions>>().CurrentValue;
             var presented = PresentedToken(context.HttpContext.Request);
+            // Equal tokens can't be told apart, so the sandbox would pass as the Host. Settings
+            // reload, so startup's check isn't enough: refuse everyone until it is fixed.
+            if (!string.IsNullOrEmpty(options.SandboxToken) && options.SandboxToken == options.HostToken)
+            {
+                context.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("TokenAuth")
+                    .LogError("Bridge:SandboxToken equals Bridge:HostToken; every request is refused until they differ");
+                return Results.Problem("The bridge is misconfigured: its sandbox token equals its Host token.", statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
             string? caller = Matches(presented, options.HostToken) ? Host
                 : allowSandbox && Matches(presented, options.SandboxToken) ? Sandbox
                 : null;

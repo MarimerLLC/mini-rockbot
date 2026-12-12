@@ -139,6 +139,23 @@ public sealed class RbTests
     }
 
     [TestMethod]
+    public async Task AnAnswerRbDoesNotUnderstand_Exits4_WithoutATraceback()
+    {
+        await _bridge.StopAsync();
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [$"--urls={_url}"] });
+        builder.Logging.ClearProviders();
+        await using var proxy = builder.Build();
+        proxy.MapPost("/mcp/{action}", () => Results.Content("<html>gateway</html>", "text/html"));
+        await proxy.StartAsync();
+
+        var (exit, _, stderr) = await RbAsync(["mcp", "search", "mail"]);
+
+        Assert.AreEqual(4, exit);
+        StringAssert.Contains(stderr, "not understood");
+        Assert.DoesNotContain("Traceback", stderr);
+    }
+
+    [TestMethod]
     public async Task ABridgeThatIsDown_Exits4()
     {
         await _bridge.StopAsync();

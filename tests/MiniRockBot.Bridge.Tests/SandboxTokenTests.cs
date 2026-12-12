@@ -90,6 +90,25 @@ public sealed class SandboxTokenTests
     }
 
     [TestMethod]
+    public async Task TokensMadeEqualByAReload_RefuseEveryone()
+    {
+        var config = new LiveConfig();
+        using var bridge = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        {
+            b.UseSetting("Bridge:HostToken", HostToken);
+            b.ConfigureAppConfiguration((_, c) => c.Add(config));
+        });
+        using var client = bridge.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", HostToken);
+
+        config.Set("Bridge:SandboxToken", HostToken);
+        config.Reload();
+        using var model = await client.PostAsync("/llm/strong/v1/messages", JsonContent.Create(new { }));
+
+        Assert.AreEqual(HttpStatusCode.ServiceUnavailable, model.StatusCode, "the sandbox's token would pass as the Host's");
+    }
+
+    [TestMethod]
     public void ASandboxTokenEqualToTheHostToken_IsRefusedAtStartup()
     {
         using var bad = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>

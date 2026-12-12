@@ -40,11 +40,16 @@ def bridge(path, body):
     try:
         # Longer than any call timeout the bridge applies, so the bridge always answers first.
         with urllib.request.urlopen(request, timeout=1800) as response:
-            return json.load(response)
+            answer = json.load(response)
+        if not isinstance(answer, dict):
+            raise ValueError("not a JSON object")
+        return answer
     except urllib.error.HTTPError as e:
         fail(4, f"rb: the bridge answered HTTP {e.code}.")
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         fail(4, f"rb: the bridge could not be reached: {getattr(e, 'reason', e)}")
+    except ValueError as e:
+        fail(4, f"rb: the bridge's answer was not understood: {e}")
 
 
 def fail(code, message):
@@ -66,12 +71,12 @@ def search(args):
     if as_json:
         print(json.dumps(result, indent=2))
         return 0
-    for s in result["servers"]:
-        state = f"connected, {s['toolCount']} tools" if s["connected"] else f"not connected ({s['error']})"
-        print(f"server {s['name']}: {state}")
-    for t in result["tools"]:
-        print(f"{t['server']} {t['name']} [{t['effect']}] {t.get('description') or ''}".rstrip())
-        print(f"  input: {json.dumps(t['inputSchema'], separators=(',', ':'))}")
+    for s in result.get("servers") or []:
+        state = f"connected, {s.get('toolCount', 0)} tools" if s.get("connected") else f"not connected ({s.get('error')})"
+        print(f"server {s.get('name')}: {state}")
+    for t in result.get("tools") or []:
+        print(f"{t.get('server')} {t.get('name')} [{t.get('effect')}] {t.get('description') or ''}".rstrip())
+        print(f"  input: {json.dumps(t.get('inputSchema'), separators=(',', ':'))}")
     return 0
 
 
