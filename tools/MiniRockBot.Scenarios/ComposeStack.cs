@@ -270,7 +270,7 @@ public sealed class ComposeStack(string repositoryRoot, string dataDirectory, st
                 ["MINIROCKBOT_ACCESS_TOKEN"] = _accessToken,
                 ["MINIROCKBOT_BRIDGE_HOST_TOKEN"] = _bridgeToken,
                 ["MINIROCKBOT_SANDBOX_TOKEN"] = _sandboxToken,
-            ["MINIROCKBOT_BRIDGE_SANDBOX_TOKEN"] = _bridgeSandboxToken,
+                ["MINIROCKBOT_BRIDGE_SANDBOX_TOKEN"] = _bridgeSandboxToken,
                 ["MINIROCKBOT_PORT"] = _port.ToString(),
                 ["MINIROCKBOT_NTFY_PORT"] = _ntfyPort.ToString(),
                 ["MINIROCKBOT_MODEL"] = model,

@@ -164,6 +164,8 @@ internal sealed class RunCommand : AsyncCommand<RunCommand.Settings>
         else
         {
             checks.AddRange(scenario.Checks.Where(c => c.File is null && !c.UsageReport).Select(c => new CheckResult("store", false, "no database")));
+            if (usageReport is not null)
+                checks.Add(new CheckResult("usage report", false, "no database to compare it with"));
         }
         foreach (var check in checks)
             AnsiConsole.MarkupLine($"  {(check.Passed ? "[green]✓[/]" : "[red]✗[/]")} {Markup.Escape(check.Check)}: {Markup.Escape(check.Detail)}");
@@ -239,11 +241,18 @@ internal sealed class RunCommand : AsyncCommand<RunCommand.Settings>
             if (step.Pushed is not null)
             {
                 // ntfy keeps what it received; poll until a push matches or the step times out.
+                // A refused poll is not a failure: ntfy may not be listening yet.
                 while (true)
                 {
-                    var pushes = await host.PushesAsync(timeout.Token);
-                    if (pushes.FirstOrDefault(p => Regex.IsMatch(p, step.Pushed)) is { } match)
-                        return new StepResult(name, true, match, Seconds: clock.Elapsed.TotalSeconds);
+                    try
+                    {
+                        var pushes = await host.PushesAsync(timeout.Token);
+                        if (pushes.FirstOrDefault(p => Regex.IsMatch(p, step.Pushed)) is { } match)
+                            return new StepResult(name, true, match, Seconds: clock.Elapsed.TotalSeconds);
+                    }
+                    catch (HttpRequestException)
+                    {
+                    }
                     await Task.Delay(TimeSpan.FromSeconds(2), timeout.Token);
                 }
             }
@@ -267,6 +276,11 @@ internal sealed class RunCommand : AsyncCommand<RunCommand.Settings>
         {
             return new StepResult(name, false, Error: $"timed out after {step.TimeoutSeconds}s",
                 Seconds: clock.Elapsed.TotalSeconds, TimedOut: true);
+        }
+        catch (HttpRequestException ex) when (step.Say is null)
+        {
+            // A check that couldn't read what it checks fails as a step; later steps still run.
+            return new StepResult(name, false, Error: ex.Message, Seconds: clock.Elapsed.TotalSeconds);
         }
     }
 

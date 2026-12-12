@@ -10,7 +10,8 @@ dotnet run --project tools/MiniRockBot.Scenarios -- -m local    # or -m strong
 ```
 
 The runner checks what can be checked mechanically (reply patterns, tool calls, files in the
-workspace, the store) and records model calls, tokens, cost and wall time from the kernel's own
+workspace, the store, an MCP server's own state through `rb`, what reached the push server, and
+the Host's endpoints such as `/approvals` and `/usage`) and records model calls, tokens, cost and wall time from the kernel's own
 usage table. A run passes only when every step and check passes; the notes below say where a
 person read the transcript as well. Interventions counts the times a person had to step in
 beyond the scripted messages; scripted runs have none by construction.
@@ -124,8 +125,8 @@ received, and the Host's `/approvals` and `/usage`. Every step and check passed 
 | 20 | Usage and cost per run, without asking the model | strong | pass | 3 | 10,032 | 9,779 | 113 | 0.0027 | 8 | 0 |
 
 The four `strong` runs cost $0.06. The approvals in item 8 are the user's normal step, not
-interventions. Items 1–5 were run again at every phase 2 stage as regression and passed each time
-on both models.
+interventions. Items 1–5 were run again as regression at every phase 2 stage on `strong`, and from
+stage 2.3 on `local` too (qwen4 was busy with another job during 2.1 and 2.2). They passed every time.
 
 Items 7 and 18 are not scenario files:
 
