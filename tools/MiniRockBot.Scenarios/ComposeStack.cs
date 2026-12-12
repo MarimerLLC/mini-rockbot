@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace MiniRockBot.Scenarios;
@@ -12,95 +13,85 @@ namespace MiniRockBot.Scenarios;
 public sealed record TurnOutput(string Reply, IReadOnlyList<string> ToolCalls, string? Error, string? Stopped);
 
 /// <summary>
-/// A Mini-RockBot host started as its own process on a free port, with its own data directory,
-/// sandbox container and access token. Its model endpoints and keys come from the host's user
-/// secrets or the environment, as when it runs by hand.
+/// A Mini-RockBot stack (Host, sandbox, bridge) started from the repository's compose.yaml as its
+/// own Compose project, with fresh tokens, a free port, and the Host's data and the workspace
+/// bind-mounted from the scenario's directory so the runner can check them. Model keys reach the
+/// bridge the same way as for any Compose run: from .env or the runner's environment.
 /// </summary>
-public sealed class HostProcess(string hostDll, string dataDirectory, IReadOnlyDictionary<string, string> environment) : IAsyncDisposable
+public sealed class ComposeStack(string repositoryRoot, string dataDirectory, string model,
+    IReadOnlyDictionary<string, string> hostSettings) : IAsyncDisposable
 {
-    private readonly string _token = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
-    private readonly string _container = "minirockbot-scenario-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
-    private Process? _process;
-    private StreamWriter? _log;
+    private readonly string _project = "mrb-scenario-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
+    private readonly string _accessToken = Token();
+    private readonly string _bridgeToken = Token();
+    private readonly string _sandboxToken = Token();
+    private readonly int _port = FreePort();
     private HttpClient? _http;
 
-    public string LogPath => Path.Combine(dataDirectory, "..", "host.log");
+    public string LogPath => Path.Combine(dataDirectory, "..", "stack.log");
+
+    private string OverridePath => Path.Combine(dataDirectory, "..", "compose.scenario.yaml");
 
     public HttpClient Http => _http ?? throw new InvalidOperationException("The host is not running.");
 
+    /// <summary>Builds the stack's images; the scenarios then start them without building.</summary>
+    public static async Task BuildAsync(string repositoryRoot)
+    {
+        // The compose file requires the tokens even to build; any value will do.
+        var result = await ComposeAsync(repositoryRoot, "mrb-scenario-build", ["build"],
+            new() { ["MINIROCKBOT_ACCESS_TOKEN"] = "x", ["MINIROCKBOT_BRIDGE_HOST_TOKEN"] = "x", ["MINIROCKBOT_SANDBOX_TOKEN"] = "x" },
+            CancellationToken.None);
+        if (result.ExitCode != 0)
+            throw new InvalidOperationException($"docker compose build failed:\n{result.Output}");
+    }
+
+    /// <summary>Starts the stack (or what of it is stopped) and waits until the Host answers.</summary>
     public async Task StartAsync(CancellationToken ct)
     {
-        var port = FreePort();
-        var start = new ProcessStartInfo("dotnet", [hostDll])
+        if (!File.Exists(OverridePath))
         {
-            WorkingDirectory = Path.GetDirectoryName(hostDll)!,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        start.Environment["ASPNETCORE_ENVIRONMENT"] = "Development";
-        start.Environment["Urls"] = $"http://127.0.0.1:{port}";
-        start.Environment["Host__AccessToken"] = _token;
-        start.Environment["Kernel__DataDirectory"] = dataDirectory;
-        start.Environment["Sandbox__ContainerName"] = _container;
-        foreach (var (key, value) in environment)
-            start.Environment[key] = value;
+            // The scenario's own Host settings, such as a smaller context window.
+            var yaml = new StringBuilder("services:\n  host:\n    environment:\n");
+            foreach (var (key, value) in hostSettings)
+                yaml.Append($"      {JsonSerializer.Serialize(key)}: {JsonSerializer.Serialize(value)}\n");
+            await File.WriteAllTextAsync(OverridePath, hostSettings.Count > 0 ? yaml.ToString() : "services: {}\n", ct);
+        }
 
-        var log = _log = new StreamWriter(LogPath, append: true) { AutoFlush = true };
-        _process = new Process { StartInfo = start };
-        _process.OutputDataReceived += (_, e) => Write(log, e.Data);
-        _process.ErrorDataReceived += (_, e) => Write(log, e.Data);
-        _process.Start();
-        _process.BeginOutputReadLine();
-        _process.BeginErrorReadLine();
+        var up = await RunAsync(["up", "-d", "--no-build", "--wait"], ct);
+        if (up.ExitCode != 0)
+            throw new InvalidOperationException($"docker compose up failed:\n{up.Output}");
 
-        _http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}"), Timeout = Timeout.InfiniteTimeSpan };
-        _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+        _http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{_port}"), Timeout = Timeout.InfiniteTimeSpan };
+        _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
 
-        // Ready once it answers a request; it takes requests only after the sandbox has started.
         var deadline = DateTime.UtcNow.AddMinutes(2);
         while (true)
         {
-            if (_process.HasExited)
-                throw new InvalidOperationException($"The host exited with code {_process.ExitCode}; see {LogPath}.");
             try
             {
                 using var probe = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 using var response = await _http.GetAsync("/agui/threads/ready-probe/messages", probe.Token);
                 // Our host, with our token, knows no such thread. Anything else is not our host.
-                if (response.StatusCode == HttpStatusCode.NotFound && !_process.HasExited)
+                if (response.StatusCode == HttpStatusCode.NotFound)
                     return;
-                throw new InvalidOperationException(
-                    $"Port {port} answered {(int)response.StatusCode} instead of the host; see {LogPath}.");
+                throw new InvalidOperationException($"Port {_port} answered {(int)response.StatusCode} instead of the host.");
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
             {
                 if (DateTime.UtcNow > deadline)
-                    throw new TimeoutException($"The host did not start within 2 minutes; see {LogPath}.");
+                    throw new TimeoutException($"The host did not answer within 2 minutes; see {LogPath}.");
                 await Task.Delay(500, ct);
             }
         }
     }
 
-    /// <summary>Kills the host, as a crash would. Its sandbox container is left for the next start to replace.</summary>
+    /// <summary>Kills the Host container, as a crash would; the sandbox and the bridge keep running.</summary>
     public async Task KillAsync()
     {
         _http?.Dispose();
         _http = null;
-        if (_process is not null)
-        {
-            if (!_process.HasExited)
-                _process.Kill(entireProcessTree: true);
-            // Also after an exit of its own: this waits for the output readers to finish.
-            await _process.WaitForExitAsync();
-        }
-        _process?.Dispose();
-        _process = null;
-        // After the exit, so the output readers have finished writing to it.
-        _log?.Dispose();
-        _log = null;
+        await RunAsync(["kill", "host"], CancellationToken.None);
     }
-
     /// <summary>Sends one user message and reads the run's stream to its end.</summary>
     public async Task<TurnOutput> SayAsync(string thread, string text, CancellationToken ct)
     {
@@ -191,26 +182,55 @@ public sealed class HostProcess(string hostDll, string dataDirectory, IReadOnlyD
 
     public async ValueTask DisposeAsync()
     {
-        await KillAsync();
-        using var rm = Process.Start(new ProcessStartInfo("docker", ["rm", "-f", _container])
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        });
-        if (rm is not null)
-            await rm.WaitForExitAsync();
+        _http?.Dispose();
+        var logs = await RunAsync(["logs", "--no-color", "--timestamps"], CancellationToken.None);
+        await File.WriteAllTextAsync(LogPath, logs.Output);
+        await RunAsync(["down", "--volumes", "--remove-orphans"], CancellationToken.None);
     }
 
-    private static void Write(StreamWriter log, string? line)
+    private Task<(int ExitCode, string Output)> RunAsync(string[] args, CancellationToken ct) =>
+        ComposeAsync(repositoryRoot, _project, ["-f", Path.Combine(repositoryRoot, "compose.yaml"), "-f", OverridePath, .. args],
+            new()
+            {
+                ["MINIROCKBOT_ACCESS_TOKEN"] = _accessToken,
+                ["MINIROCKBOT_BRIDGE_HOST_TOKEN"] = _bridgeToken,
+                ["MINIROCKBOT_SANDBOX_TOKEN"] = _sandboxToken,
+                ["MINIROCKBOT_PORT"] = _port.ToString(),
+                ["MINIROCKBOT_MODEL"] = model,
+                ["MINIROCKBOT_HOST_DATA"] = Path.GetFullPath(dataDirectory),
+                ["MINIROCKBOT_WORKSPACE"] = Path.GetFullPath(Path.Combine(dataDirectory, "workspace")),
+            }, ct);
+
+    private static async Task<(int ExitCode, string Output)> ComposeAsync(string root, string project, string[] args,
+        Dictionary<string, string> environment, CancellationToken ct)
     {
-        if (line is null)
-            return;
-        lock (log)
+        var start = new ProcessStartInfo("docker")
         {
-            try { log.WriteLine(line); }
-            catch (ObjectDisposedException) { } // A last line after the log closed is dropped.
+            WorkingDirectory = root,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        foreach (var arg in (string[])["compose", "-p", project, .. args])
+            start.ArgumentList.Add(arg);
+        foreach (var (key, value) in environment)
+            start.Environment[key] = value;
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start docker.");
+        var output = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        var error = process.StandardError.ReadToEndAsync(CancellationToken.None);
+        try
+        {
+            await process.WaitForExitAsync(ct);
         }
+        catch (OperationCanceledException)
+        {
+            process.Kill(entireProcessTree: true);
+            throw;
+        }
+        return (process.ExitCode, await output + await error);
     }
+
+    private static string Token() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24));
 
     private static int FreePort()
     {
