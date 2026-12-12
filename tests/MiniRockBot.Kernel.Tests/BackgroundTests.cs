@@ -95,6 +95,28 @@ public sealed class BackgroundTests
     }
 
     [TestMethod]
+    public async Task ANotification_CarriesTheTextWrittenBesideToolCalls_NotJustTheLastReply()
+    {
+        // Item 10 (local): the report came beside the run's last tool call, and the last reply
+        // only said "Done."; the user, who sees the run only as its notification, missed the report.
+        var time = new ManualTime(Morning);
+        var user = new ScriptedChatClient()
+            .CallTool("c1", "schedule", new() { ["action"] = "create", ["at"] = "2026-12-11T09:30", ["prompt"] = "Report." })
+            .ReplyText("Scheduled.");
+        var scheduled = new ScriptedChatClient()
+            .Reply(new TextContent("Demand grew 12%."), new FunctionCallContent("c2", "schedule", new Dictionary<string, object?> { ["action"] = "list" }))
+            .ReplyText("Done.");
+        using var fx = await new KernelFixture(client: new ByKind(user, schedule: scheduled), kernelTools: true, time: time).InitAsync();
+        await fx.RunAsync("report at 9:30");
+
+        var notified = Listen(fx.Notifier);
+        time.Now = Morning.AddHours(4);
+        Assert.AreEqual(1, await fx.Scheduler.FireDueAsync(CancellationToken.None));
+
+        Assert.AreEqual("Demand grew 12%.\n\nDone.", (await notified.WaitAsync(TimeSpan.FromSeconds(10))).Text);
+    }
+
+    [TestMethod]
     public async Task AOneShotSchedule_FiresOnce_ThenEnds()
     {
         var time = new ManualTime(Morning);

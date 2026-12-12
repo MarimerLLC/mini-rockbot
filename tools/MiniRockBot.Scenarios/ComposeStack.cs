@@ -252,16 +252,22 @@ public sealed class ComposeStack(string repositoryRoot, string dataDirectory, st
         await DockerAsync(["run", "--rm", "--network", $"{_project}_mcp-test", "busybox",
             "wget", "-qO-", "--post-data", text, $"http://testmcp:8080/fixture/{path}"], ct);
 
-    /// <summary>Answers the first question waiting, once there is one; returns what the Host said.</summary>
+    /// <summary>
+    /// Answers the first question waiting of the answer's sort, once there is one: a server's form
+    /// for <c>field=value</c>, the agent's own (<c>ask_user</c>, no server) for <c>text:</c>.
+    /// Returns what the Host said.
+    /// </summary>
     public async Task<string> AnswerAsync(string answer, CancellationToken ct)
     {
+        var text = answer.StartsWith("text:", StringComparison.Ordinal);
         while (true)
         {
             var running = JsonNode.Parse(await Http.GetStringAsync("/operations", ct))!.AsArray().OfType<JsonObject>()
-                .FirstOrDefault(o => (string?)o["kind"] == "question" && (string?)o["status"] == "running");
+                .FirstOrDefault(o => (string?)o["kind"] == "question" && (string?)o["status"] == "running"
+                    && string.IsNullOrEmpty((string?)o["server"]) == text);
             if (running is not null)
             {
-                var content = answer.StartsWith("text:", StringComparison.Ordinal)
+                var content = text
                     ? new Dictionary<string, string> { ["answer"] = answer[5..] }
                     : answer.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                         .Select(p => p.Split('=', 2)).ToDictionary(p => p[0], p => p[1]);

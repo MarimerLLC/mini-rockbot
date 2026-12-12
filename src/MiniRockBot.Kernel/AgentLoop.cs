@@ -177,18 +177,24 @@ public sealed class AgentLoop
                 : null;
     }
 
-    /// <summary>Runs model steps to the end of the run: the final reply, or the reason a cap stopped it.</summary>
+    /// <summary>
+    /// Runs model steps to the end of the run: everything the model said in it, and the reason a
+    /// cap stopped it. The text written beside tool calls counts: a run nobody watches reaches the
+    /// user only as its outcome, and item 10 (local) wrote the report beside its last tool call.
+    /// </summary>
     private async Task<(string? Reply, string? StopReason)> LoopAsync(
         string sessionId, string runId, ModelEntry model, Func<TurnEvent, ValueTask> emit, List<string> kinds, CancellationToken ct)
     {
         var chatOptions = _tools.Functions.Count == 0 ? null : new ChatOptions { Tools = [.. _tools.Functions] };
+        var said = new List<string>();
+        string? Said() => said.Count == 0 ? null : string.Join("\n\n", said);
 
         for (var iteration = 0; ; iteration++)
         {
             if (iteration >= _options.MaxIterationsPerRun)
-                return (null, $"The run reached its limit of {_options.MaxIterationsPerRun} model calls.");
+                return (Said(), $"The run reached its limit of {_options.MaxIterationsPerRun} model calls.");
             if (await CapReachedAsync(runId, ct) is { } cap)
-                return (null, cap);
+                return (Said(), cap);
 
             var (session, history, messages) = await BuildAsync(sessionId, ct);
             if (_compactor.IsDue(model, messages) && await TryCompactAsync(session, runId, model, history, messages[0], ct))
@@ -199,9 +205,11 @@ public sealed class AgentLoop
             await _store.AppendMessagesAsync(sessionId, response.Messages, ct);
             await _mirror.SyncAsync(sessionId, ct);
 
+            if (!string.IsNullOrWhiteSpace(response.Text))
+                said.Add(response.Text.Trim());
             var calls = response.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>().ToList();
             if (calls.Count == 0)
-                return (response.Text, null);
+                return (Said(), null);
 
             var results = await Task.WhenAll(calls.Select(call => InvokeAsync(sessionId, runId, call, kinds, emit, ct)));
             await _store.AppendMessagesAsync(sessionId, [new ChatMessage(ChatRole.Tool, [.. results])], ct);

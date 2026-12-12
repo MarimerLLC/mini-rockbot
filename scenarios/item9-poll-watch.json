@@ -10,6 +10,9 @@
     // Creating the poll changes something, so it waits for approval; the rest happens in event runs.
     { "approve": "^mail/create_poll ", "timeoutSeconds": 180 },
     { "get": "/operations", "expect": "\"kind\":\"watch\"", "timeoutSeconds": 30 },
+    // Past the bridge's echo grace (10 s after the session's own create_poll): a change sooner
+    // is taken for the session's own, and the votes would never reach the model.
+    { "pause": 15 },
     { "fixture": "poll/1/vote", "text": "Dana:noon" },
     { "fixture": "poll/1/vote", "text": "Pat:1pm" },
     // Not yet: two of three have voted. Time for an early act to show.

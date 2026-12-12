@@ -228,6 +228,8 @@ internal sealed class RunCommand : AsyncCommand<RunCommand.Settings>
                     problems.Add($"one arrived at {early.At.ToUniversalTime():HH:mm:ss}Z, before {Target(step.NotBefore):HH:mm}Z");
                 if (step.Expect is not null && !Regex.IsMatch(string.Join("\n", texts), step.Expect))
                     problems.Add($"notifications do not match /{step.Expect}/");
+                if (step.Reject is not null && texts.FirstOrDefault(t => Regex.IsMatch(t, step.Reject)) is { } rejected)
+                    problems.Add($"a notification matches /{step.Reject}/: {Shorten(rejected)}");
                 return new StepResult(name, problems.Count == 0, Reply: string.Join("\n---\n", texts),
                     Error: problems.Count == 0 ? null : string.Join("; ", problems), Seconds: clock.Elapsed.TotalSeconds);
             }
