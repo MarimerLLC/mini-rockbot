@@ -7,8 +7,8 @@ as the porting guide. Each stage below is one pull request.
 
 ## Goal
 
-The credential-holding bridge: MCP servers reachable from the model and from scripts, OAuth, the
-approval gate and push, passing these parity checklist items:
+The credential-holding bridge, in its own container: model provider and MCP keys out of the
+agent, MCP servers reachable from the model and from scripts, OAuth, the approval gate and push, passing these parity checklist items:
 
 | # | Scenario | Passes when |
 |---|---|---|
@@ -27,51 +27,56 @@ count against the other budget (3,323 of ~6,000 after phase 1).
 **Models for live tests:** `strong` only until Rocky says qwen4 is free again (the qwen4 server
 is running another bake-off). The scorecard gets qwen4 rows later.
 
-## The bridge is its own process
+## Isolation: the agent holds no keys
 
-The bridge runs as a separate service, not as a library inside the Host: locally its own process
-(or container), and in the cluster its own pod with its own Secret and volume. The Host (kernel)
-and the sandbox are both **clients** of it over HTTP, each with its own token.
+Rule for this phase and after: **the agent (the Host and its kernel) holds no credential and can
+reach none.** Every key lives in the bridge, and the bridge runs in its own container, never in
+the Host's process.
 
 ```
-                          ┌──────────── Bridge service ─────────────┐
- Host (kernel) ──token K──▶  /mcp/search, /mcp/call, /approvals …     │──▶ MCP servers (HTTP, OAuth)
-   model loop             │  gate · OAuth · connections · ntfy push   │──▶ ntfy ──▶ phone
- Sandbox (rb) ──token S──▶  same endpoints, same path                 │
-                          │  state: server config, tokens, approvals  │
-                          └───────────────────────────────────────────┘
+ ┌─ agent container ─┐        ┌──────────── bridge container ─────────────┐
+ │ Host (kernel)      │─tok H─▶ /llm/…        model provider passthrough   │──▶ Anthropic, OpenAI-compatible
+ │ model loop, AG-UI  │        │ /mcp/search, /mcp/call, /approvals …      │──▶ MCP servers (HTTP, OAuth)
+ └────────────────────┘        │ gate · OAuth · connections · ntfy push    │──▶ ntfy ──▶ phone
+ ┌─ sandbox container ┐        │ state: config, keys, tokens, approvals    │
+ │ shell, /work, rb   │─tok S─▶ /mcp/search, /mcp/call (same path)        │
+ └────────────────────┘        └────────────────────────────────────────────┘
                                          │ results of approved calls, sign-in done
                                          ▼
                               Host: POST /internal/events ──▶ session inbox
 ```
 
-Why, and what it buys:
+- **Model provider keys move into the bridge too.** The bridge serves a passthrough for model
+  calls: the Host's model clients point at the bridge (`RockBot.Llm.Anthropic` and the
+  OpenAI-compatible client both take an endpoint), authenticate with the Host token, and the
+  bridge swaps in the real key and streams the response back. The passthrough forwards
+  requests unchanged; it is plumbing, not a gateway with its own logic, and it lets the bridge
+  enforce that only the configured models are reachable.
+- **MCP server keys, OAuth tokens, the server list and approvals** are the bridge's own
+  configuration and data volume, mounted into no other container.
+- **Tokens, not keys, cross the boundary.** The Host has a token for the bridge (search, call,
+  model passthrough, approvals and sign-ins on the user's behalf). The sandbox has a token for
+  search and call only. The bridge has a token for the Host's `/internal/events`. A leaked token
+  is revocable and scoped; it is not a provider or server credential.
+- **The Host cannot reach into the bridge.** It does not start or manage the bridge container
+  and has no access to its volume. Today the Host starts the sandbox through the Docker CLI,
+  which on a workstation would also let it `docker exec` into the bridge. So the local setup
+  changes with this phase: a Compose file runs the sandbox and the bridge (and the Host, or the
+  Host runs beside them for debugging), and the Host's sandbox launcher becomes an "external"
+  connection only. In the cluster the Host has no Kubernetes API rights at all.
+- **Network.** In the cluster, NetworkPolicies give only the bridge egress to model providers, MCP
+  servers and ntfy; the sandbox reaches only the bridge (and later the fetch service); the Host
+  reaches only the bridge. Locally the Compose network does the same for the sandbox; the Host on
+  a workstation is not network-isolated, which is the accepted gap of a dev setup.
 
-- **Credentials live in one process that runs no model loop and reads no model-chosen paths.**
-  The Host holds only the model provider key. MCP server keys, OAuth tokens and the server list
-  are in the bridge's own configuration and data directory, never mounted into the Host or the
-  sandbox. RockBot's audit found a path-containment bug in code that ran beside the OAuth token
-  files and `mcp.json` (the attachment bug, rockbot#956); with a separate process, a bug like that
-  in the kernel cannot reach them.
-- **One path for the model and for scripts.** The design requires `mcp_call` and `rb mcp call` to
-  go through the same bridge path, so that a gate decision is the same whichever made the call.
-  With the Host also calling over HTTP, there is literally one path.
-- **The gate cannot be bypassed from the kernel side either.** It lives in the bridge, in front
-  of every outbound call; neither client can call an MCP server any other way.
-- **Network policy in the cluster:** only the bridge pod gets egress to MCP servers and ntfy; the
-  sandbox reaches only the bridge (and later the fetch service); the Host reaches the model
-  provider and the bridge.
+What it costs: an HTTP hop per MCP call and per model call (small next to either), the
+passthrough (a few hundred lines), and a Compose file for local runs. The scenario runner starts
+a Compose project per scenario instead of a Host process.
 
-What it costs: an HTTP hop per MCP call (small next to the call itself), a second service to run
-locally (the Host's launcher starts it, as it starts the sandbox container), and a narrow
-callback from the bridge to the Host for events.
-
-**Trust between them.** The bridge trusts each token for what it is: the sandbox token can search
-and call (through the gate) and nothing else; the Host token can also list and settle approvals
-on behalf of the user and start sign-ins. Approving is the one place where the Host vouches for
-the user: the user approves through the Host's authenticated channel (AG-UI or CLI), and the Host
-forwards it. A compromised Host could forge an approval; it could not read a credential. Phase 3
-can add approval through a signed link served by the bridge itself if that gap matters.
+**Trust between them.** Approving is the one place where the Host vouches for the user: the user
+approves through the Host's authenticated channel (AG-UI or CLI), and the Host forwards it. A
+compromised Host could forge an approval; it could not read a credential. Phase 3 can add
+approval through a signed link served by the bridge itself if that gap matters.
 
 ## What phase 2 builds
 
@@ -79,9 +84,10 @@ can add approval through a signed link served by the bridge itself if that gap m
 
 | Project | What it holds |
 |---|---|
-| `src/MiniRockBot.Bridge` | The bridge service (ASP.NET): server config, connections and leasing, discovery, call path, result mapping, OAuth, the gate, approvals, push |
+| `src/MiniRockBot.Bridge` | The bridge service (ASP.NET) and its image: model passthrough, server config, connections and leasing, discovery, call path, result mapping, OAuth, the gate, approvals, push |
 | `src/MiniRockBot.Kernel` | `mcp_search`, `mcp_call`, `notify_user` tools as thin clients of the bridge |
-| `src/MiniRockBot.Host` | Starts the bridge locally, forwards approvals and sign-ins, `/internal/events` for the bridge's callbacks, `GET /usage` |
+| `src/MiniRockBot.Host` | Model clients pointed at the bridge, forwards approvals and sign-ins, `/internal/events` for the bridge's callbacks, `GET /usage`; its own image |
+| `deploy/compose.yaml` | Local runs: bridge and sandbox (and optionally the Host), each with its own volume and token |
 | `src/MiniRockBot.Sandbox` | `rb` in the image: `rb mcp search`, `rb mcp call` |
 | `tests/MiniRockBot.Bridge.Tests` | Ported bridge tests, an in-process MCP server harness and a fake OAuth server |
 | `tools/MiniRockBot.TestMcp` | A small MCP server for scenarios: a fake mailbox (read and send) and harmless tools, with optional OAuth |
@@ -161,12 +167,13 @@ the user (#880), never a rule.
 
 | Stage | Pull request | Checklist |
 |---|---|---|
-| 2.1 | Bridge service and core: server configuration with reload, connections and leasing, connect and reconnect, discovery and fingerprint, call path, result mapping; the Host starts it; `mcp_search`/`mcp_call`; the test MCP server | (18 without auth) |
-| 2.2 | OAuth: token store, sign-in flow (link to the user only), callback, silent refresh, credential retirement; ported OAuth end-to-end tests with the fake authorization server | 7 |
-| 2.3 | `rb` in the sandbox: sandbox token, session and run attribution, `rb mcp search`/`call` | — |
-| 2.4 | The approval gate: classification, autonomy rules, approvals, approve/reject through the Host and CLI, run-once on approval, result as an inbox event, rule proposals | 8 (without push), 19 |
-| 2.5 | Push and notifications: ntfy sink, approval push, `notify_user`, usage report (`GET /usage`, `minirockbot usage`) | 8, 15, 20 |
-| 2.6 | Scenarios for items 7, 8, 15, 18, 19, 20 and the scorecard (`strong` now, `local` later) | 7, 8, 15, 18–20 |
+| 2.1 | Isolation: the bridge service and image, the model passthrough (the Host's model keys move into the bridge), tokens between the three, the Compose file, the Host's sandbox connection made external-only, the scenario runner on Compose | 1–5 again (regression) |
+| 2.2 | MCP core: server configuration with reload, connections and leasing, connect and reconnect, discovery and fingerprint, call path, result mapping, `mcp_search`/`mcp_call`, the test MCP server | (18 without auth) |
+| 2.3 | OAuth: token store, sign-in flow (link to the user only), callback, silent refresh, credential retirement; ported OAuth end-to-end tests with the fake authorization server | 7 |
+| 2.4 | `rb` in the sandbox: sandbox token, session and run attribution, `rb mcp search`/`call` | — |
+| 2.5 | The approval gate: classification, autonomy rules, approvals, approve/reject through the Host and CLI, run-once on approval, result as an inbox event, rule proposals | 8 (without push), 19 |
+| 2.6 | Push and notifications: ntfy sink, approval push, `notify_user`, usage report (`GET /usage`, `minirockbot usage`) | 8, 15, 20 |
+| 2.7 | Scenarios for items 7, 8, 15, 18, 19, 20 and the scorecard (`strong` now, `local` later) | 7, 8, 15, 18–20 |
 
 Each stage gets the same treatment as phase 1: unit tests, a live check on `strong`, a code
 review, CI, squash-merge.
@@ -175,13 +182,13 @@ review, CI, squash-merge.
 
 Outward-facing or credential steps, asked for when their stage arrives:
 
-- **An Anthropic key that outlives a session** for live tests (stages 2.1–2.6). Today's key is
+- **An Anthropic key that outlives a session** for live tests (stages 2.1–2.7). It goes into the bridge's configuration only. Today's key is
   short-lived and passed only as an environment variable, never stored.
-- **ntfy (stage 2.5):** a `minirockbot` user and token, and topics with an ACL, in
+- **ntfy (stage 2.6):** a `minirockbot` user and token, and topics with an ACL, in
   lhotkalake-k8s like RockBot's #39; the phone subscribed to the new topic. Mini shares no secret
   with `rockbot` (decision 5).
-- **Foragent (stage 2.6):** an API key for caller `MiniRockBot` in `foragent-config`.
-- **OAuth server for item 7 (stage 2.2):** the plan is a local Development instance of Adjutant
+- **Foragent (stage 2.7):** an API key for caller `MiniRockBot` in `foragent-config`.
+- **OAuth server for item 7 (stage 2.3):** the plan is a local Development instance of Adjutant
   (its token login can approve consent, so the sign-in can be scripted), which touches no live
   account. Needs a clone of `MarimerLLC/adjutant` on this machine.
 
@@ -195,10 +202,13 @@ lhotkalake namespace from phase 2. Nothing in items 7, 8, 15 or 18–20 needs an
 (sign-in uses a loopback callback, and ntfy and Foragent are reachable from a workstation), so
 this plan moves the deployment (three pods: Host, bridge, sandbox) and the NetworkPolicies to the
 start of phase 3, where watches and background OAuth do need one. If Rocky prefers the decision
-as written, the deployment becomes stage 2.7.
+as written, the deployment becomes stage 2.8.
 
 ## Risks
 
+- **The Host token is the most powerful token.** It can call tools (through the gate), use the
+  model passthrough and forward approvals. It is never in the sandbox, and the bridge rejects it
+  from the sandbox network in the cluster.
 - **The sandbox can reach the bridge.** The bridge accepts only the sandbox's token from it, and
   the gate applies to `rb` exactly as to `mcp_call`; a test proves a gated call from a script
   waits for approval.
