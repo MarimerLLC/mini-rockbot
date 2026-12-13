@@ -194,6 +194,9 @@ public sealed class SandboxApiTests
             Assert.AreEqual(HttpStatusCode.BadRequest, get.StatusCode);
             Assert.AreEqual(HttpStatusCode.BadRequest, list.StatusCode);
             Assert.AreEqual(HttpStatusCode.BadRequest, raw.StatusCode);
+            // Listed by name only: its size and time would describe the target outside.
+            var link = (await _client.GetFromJsonAsync<List<ListEntry>>("/files/list?path=."))!.Single(e => e.Name == "link");
+            Assert.AreEqual((null, null), (link.Size, link.Modified));
         }
         finally
         {

@@ -117,7 +117,10 @@ app.MapGet("/files/list", (string? path) =>
         return Results.Text($"'{path}' is not a directory.", statusCode: 404);
     var entries = new DirectoryInfo(full).EnumerateFileSystemInfos()
         .OrderBy(e => e.Name, StringComparer.Ordinal)
-        .Select(e => new ListEntry(e.Name, e is DirectoryInfo, e is FileInfo f ? f.Length : null, e.LastWriteTimeUtc));
+        // A link's size and time would describe its target, which may be outside the workspace.
+        .Select(e => e.LinkTarget is not null
+            ? new ListEntry(e.Name, e is DirectoryInfo, null, null)
+            : new ListEntry(e.Name, e is DirectoryInfo, e is FileInfo f ? f.Length : null, e.LastWriteTimeUtc));
     return Results.Ok(entries);
 });
 
@@ -130,7 +133,7 @@ static IResult Refused(string? path) =>
 public partial class Program;
 
 /// <summary>One directory entry from <c>GET /files/list</c>; <paramref name="Size"/> is null for a directory.</summary>
-public sealed record ListEntry(string Name, bool Directory, long? Size, DateTime Modified);
+public sealed record ListEntry(string Name, bool Directory, long? Size, DateTime? Modified);
 
 /// <summary>Sandbox settings, from the <c>Sandbox</c> configuration section (env <c>Sandbox__Token</c> and so on).</summary>
 internal sealed class SandboxSettings

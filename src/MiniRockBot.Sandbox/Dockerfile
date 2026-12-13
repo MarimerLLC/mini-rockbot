@@ -15,7 +15,8 @@ RUN apt-get update \
       ripgrep sqlite3 unzip zip \
       pandoc libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core fonts-liberation \
  && pip3 install --no-cache-dir --break-system-packages \
-      python-docx openpyxl python-pptx pypdf reportlab weasyprint markdown matplotlib \
+      python-docx==1.2.0 openpyxl==3.1.5 python-pptx==1.0.2 pypdf==7.3.1 reportlab==5.1.3 \
+      weasyprint==70.0 markdown==3.11.4 matplotlib==3.11.2 \
  && python3 -c "import docx, openpyxl, pptx, pypdf, reportlab, weasyprint, markdown, matplotlib" \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir /work && chown app:app /work
