@@ -7,10 +7,16 @@ COPY src/MiniRockBot.Sandbox/ src/MiniRockBot.Sandbox/
 RUN dotnet publish src/MiniRockBot.Sandbox/MiniRockBot.Sandbox.csproj -c Release -o /app
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
+# The sandbox has no internet, so the document toolkit is baked in: pandoc, and Python libraries
+# for Word, Excel, PowerPoint and PDF (weasyprint is also pandoc's PDF engine; it needs pango).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       bash ca-certificates curl file git jq less procps python3 python3-pip python3-venv \
       ripgrep sqlite3 unzip zip \
+      pandoc libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core fonts-liberation \
+ && pip3 install --no-cache-dir --break-system-packages \
+      python-docx openpyxl python-pptx pypdf reportlab weasyprint markdown matplotlib \
+ && python3 -c "import docx, openpyxl, pptx, pypdf, reportlab, weasyprint, markdown, matplotlib" \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir /work && chown app:app /work
 WORKDIR /app
