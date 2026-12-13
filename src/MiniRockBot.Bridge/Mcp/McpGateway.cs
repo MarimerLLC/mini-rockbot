@@ -74,7 +74,7 @@ internal sealed class McpGateway(
         }).ToList();
 
         return new McpSearchResponse(servers, [.. tools.Select(t => new McpToolView(
-            t.Server.Name, t.Tool.Name, t.Tool.Title ?? t.Tool.Annotations?.Title, t.Tool.Description + McpFiles.Note(SettingsOf(t.Server).Files, t.Tool.Name),
+            t.Server.Name, t.Tool.Name, t.Tool.Title ?? t.Tool.Annotations?.Title, t.Tool.Description + files.Note(SettingsOf(t.Server).Files, t.Tool.Name),
             ApprovalGate.Effect(t.Tool, SettingsOf(t.Server)), t.Tool.InputSchema))]);
     }
 

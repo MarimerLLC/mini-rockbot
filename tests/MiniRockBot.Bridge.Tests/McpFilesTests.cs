@@ -163,6 +163,18 @@ public sealed class McpFilesTests
         Assert.IsEmpty(_server.Staged, "the staged copy is dropped once saved");
     }
 
+    [TestMethod]
+    public async Task AWorkspaceThatCantBeReached_FailsTheCall_InWords()
+    {
+        _server.Document = [1, 2, 3];
+        await _workspace.DisposeAsync();
+
+        var result = await CallAsync("fetch_file", new { name = "a.pdf" });
+
+        Assert.AreEqual("failed", result.Error);
+        StringAssert.Contains(result.Content[0].Text, "could not be saved to the workspace");
+    }
+
     /// <summary>An MCP server with a staging endpoint and two tools that use it.</summary>
     private sealed class FilesServer : IAsyncDisposable
     {

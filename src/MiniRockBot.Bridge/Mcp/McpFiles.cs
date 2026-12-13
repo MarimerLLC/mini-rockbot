@@ -18,8 +18,9 @@ internal sealed class McpFiles(IHttpClientFactory httpFactory, IOptionsMonitor<B
     public const string HttpClientName = "mcp-files";
 
     /// <summary>What the bridge does with the tool's files, added to its description in search results.</summary>
-    public static string Note(McpFileSettings files, string tool) =>
-        files.Uploads.TryGetValue(tool, out var param)
+    public string Note(McpFileSettings files, string tool) =>
+        Workspace() is null ? ""
+        : files.Uploads.TryGetValue(tool, out var param)
             ? $" [mini-rockbot: an item in '{param}' may be {{\"path\": \"<workspace path>\"}} instead, with an optional name; " +
               "the bridge sends that workspace file when the call runs.]"
         : files.Downloads.ContainsKey(tool)
@@ -33,6 +34,38 @@ internal sealed class McpFiles(IHttpClientFactory httpFactory, IOptionsMonitor<B
     /// Returns a failure to give the caller, or null.
     /// </summary>
     public async Task<McpCallResponse?> PrepareAsync(
+        string server, McpServerSettings settings, string tool, Dictionary<string, object?> arguments, CancellationToken ct)
+    {
+        try
+        {
+            return await SendFilesAsync(server, settings, tool, arguments, ct);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException && !ct.IsCancellationRequested)
+        {
+            logger.LogWarning("Sending files for {Server}/{Tool} failed: {Error}", server, tool, ex.Message);
+            return McpCallResponse.Fail("failed", $"The files for {server}/{tool} could not be sent, so it was not called: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// After a download tool answers: a result naming an <c>attachmentId</c> is fetched from the
+    /// server, saved under <c>inbox/</c> and dropped from the server, and the result says where it is.
+    /// </summary>
+    public async Task<McpCallResponse> CompleteAsync(string server, McpServerSettings settings, string tool, McpCallResponse response, CancellationToken ct)
+    {
+        try
+        {
+            return await SaveFilesAsync(server, settings, tool, response, ct);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException && !ct.IsCancellationRequested)
+        {
+            logger.LogWarning("Saving the file from {Server}/{Tool} failed: {Error}", server, tool, ex.Message);
+            return McpCallResponse.Fail("failed",
+                $"{server}/{tool} answered, but the file could not be saved to the workspace: {ex.Message}. Calling it again fetches it again.");
+        }
+    }
+
+    private async Task<McpCallResponse?> SendFilesAsync(
         string server, McpServerSettings settings, string tool, Dictionary<string, object?> arguments, CancellationToken ct)
     {
         var files = settings.Files;
@@ -83,11 +116,7 @@ internal sealed class McpFiles(IHttpClientFactory httpFactory, IOptionsMonitor<B
         return null;
     }
 
-    /// <summary>
-    /// After a download tool answers: a result naming an <c>attachmentId</c> is fetched from the
-    /// server, saved under <c>inbox/</c> and dropped from the server, and the result says where it is.
-    /// </summary>
-    public async Task<McpCallResponse> CompleteAsync(string server, McpServerSettings settings, string tool, McpCallResponse response, CancellationToken ct)
+    private async Task<McpCallResponse> SaveFilesAsync(string server, McpServerSettings settings, string tool, McpCallResponse response, CancellationToken ct)
     {
         if (response.IsError || !settings.Files.Downloads.ContainsKey(tool))
             return response;
