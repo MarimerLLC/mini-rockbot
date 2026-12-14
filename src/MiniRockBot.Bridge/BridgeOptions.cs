@@ -194,6 +194,24 @@ public sealed class UpstreamModel
 }
 
 /// <summary>One MCP server the bridge connects to.</summary>
+/// <summary>
+/// A watch the bridge sets for the calling session after a call to one of <see cref="Tools"/>
+/// succeeds, unless the session watches that resource already: what the user wants watched
+/// whether or not the model thinks of it (a poll the agent organizes, for its milestones).
+/// </summary>
+public sealed class McpAutoWatch
+{
+    public List<string> Tools { get; set; } = [];
+
+    /// <summary>The resource, with <c>{name}</c> filled from the result's JSON (the first property of that name) or the call's arguments.</summary>
+    public string? Uri { get; set; }
+
+    public string? Purpose { get; set; }
+
+    /// <summary>What the agent does on a change, quoted as the user's: this configuration is theirs.</summary>
+    public string? Instructions { get; set; }
+}
+
 public sealed class McpServerSettings
 {
     /// <summary>The server's HTTP endpoint. Required.</summary>
@@ -252,6 +270,9 @@ public sealed class McpServerSettings
 
     /// <summary>How the server takes and gives files, when it does; see <see cref="McpFileSettings"/>.</summary>
     public McpFileSettings Files { get; set; } = new();
+
+    /// <summary>Watches the bridge sets itself after certain calls; see <see cref="McpAutoWatch"/>.</summary>
+    public List<McpAutoWatch> AutoWatch { get; set; } = [];
 
     internal bool UsesOAuth => string.Equals(Auth?.Trim(), "oauth", StringComparison.OrdinalIgnoreCase);
 
