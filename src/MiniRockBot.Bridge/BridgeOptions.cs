@@ -193,7 +193,6 @@ public sealed class UpstreamModel
     public string? ApiKey { get; set; }
 }
 
-/// <summary>One MCP server the bridge connects to.</summary>
 /// <summary>
 /// A watch the bridge sets for the calling session after a call to one of <see cref="Tools"/>
 /// succeeds, unless the session watches that resource already: what the user wants watched
@@ -212,6 +211,7 @@ public sealed class McpAutoWatch
     public string? Instructions { get; set; }
 }
 
+/// <summary>One MCP server the bridge connects to.</summary>
 public sealed class McpServerSettings
 {
     /// <summary>The server's HTTP endpoint. Required.</summary>
