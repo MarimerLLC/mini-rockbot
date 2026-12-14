@@ -165,7 +165,7 @@ internal sealed class RuleCommand : AsyncCommand<RuleCommand.Settings>
             {
                 "accept" => "Accepted: such calls now run without asking.",
                 "dismiss" => "Dismissed: it won't be proposed again.",
-                _ => "Removed: such calls ask again.",
+                _ => "Removed: such calls ask again. A removed rule is not proposed again; add it to Bridge:Autonomy to bring it back.",
             });
             return 0;
         });

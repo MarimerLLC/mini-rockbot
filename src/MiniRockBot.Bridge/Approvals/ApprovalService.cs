@@ -104,43 +104,46 @@ internal sealed class ApprovalService(
     /// <summary>
     /// Runs the approved call once and returns its outcome; an <see cref="IResult"/> when it can't be
     /// approved. With <paramref name="repeatMinutes"/>, the user also lets the session make the same
-    /// tool's calls without asking for that long (a run of related calls, one after another), and the
-    /// session's other pending calls of that tool are approved now too.
+    /// tool's calls without asking for that long (a run of related calls, one after another): once the
+    /// call has worked, the grant is made and the session's other waiting calls of that tool run too,
+    /// oldest first.
     /// </summary>
     public async Task<IResult> ApproveAsync(string id, double? repeatMinutes, CancellationToken ct)
     {
         await ExpireAsync(ct);
-        if (repeatMinutes is { } minutes && (minutes <= 0 || minutes > MaxRepeatMinutes || double.IsNaN(minutes)))
+        if (repeatMinutes is { } minutes && !(minutes >= 1 && minutes <= MaxRepeatMinutes))
             return Results.Problem($"repeatMinutes is from 1 to {MaxRepeatMinutes}.", statusCode: StatusCodes.Status400BadRequest);
-        // A grant is for the kernel's calls in a session (see the gate); the session hears of it with the outcome.
-        var pending = await store.GetAsync(id, ct);
-        var grants = repeatMinutes is not null && pending is { Session: not null, Caller: TokenAuth.Host };
-        var note = grants ? $"The user also lets this session call {pending!.Server}/{pending.Tool} without asking for the next {repeatMinutes:0.#} minutes." : null;
-        if (await DecideAsync(id, "running", note, ct) is { } refused)
+        // A grant is for the kernel's calls in a session (see the gate): a script may name any session.
+        if (repeatMinutes is not null && await store.GetAsync(id, ct) is { } asked && (asked.Session is null || asked.Caller != TokenAuth.Host))
+        {
+            return Results.Problem($"{id} came from {(asked.Session is null ? "no session" : "a script")}, so it can't let calls repeat; approve it without repeatMinutes.",
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+        if (await DecideAsync(id, "running", null, ct) is { } refused)
             return refused;
 
         var approval = (await store.GetAsync(id, ct))!;
-        RuleView? grant = null;
-        if (grants && repeatMinutes is { } repeat && approval.Session is { } session)
-        {
-            var now = time.GetUtcNow();
-            var grantId = await store.AddGrantAsync(approval.Server, approval.Tool, session, now, now.AddMinutes(repeat), ct);
-            logger.LogInformation("Grant {Grant}: session {Session} may call {Server}/{Tool} without asking for {Minutes} minutes",
-                grantId, session, approval.Server, approval.Tool, repeat);
-            grant = GrantView((await store.GrantsAsync(now, ct)).Single(g => g.Id == grantId));
-        }
+        var result = await CallOnceAsync(approval);
+        if (repeatMinutes is not { } repeat || result.IsError)
+            return Results.Ok(await FinishAsync(approval, result, null));
 
-        var decision = await RunAsync(approval, ct);
-        if (grant is null)
-            return Results.Ok(decision);
-        // The same tool's other calls this session left waiting: the user just let such calls through.
+        var now = time.GetUtcNow();
+        var grantId = await store.AddGrantAsync(approval.Server, approval.Tool, approval.Session!, now, now.AddMinutes(repeat), CancellationToken.None);
+        logger.LogInformation("Grant {Grant}: session {Session} may call {Server}/{Tool} without asking for {Minutes} minutes",
+            grantId, approval.Session, approval.Server, approval.Tool, repeat);
+        var grant = GrantView((await store.GrantsAsync(now, CancellationToken.None)).Single(g => g.Id == grantId));
+        // Each outcome the session hears says so, whichever reaches it first.
+        var note = $"The user also lets this session call {approval.Server}/{approval.Tool} without asking until {grant.Expires:yyyy-MM-dd HH:mm} UTC.";
+        var decision = await FinishAsync(approval, result, note);
+
+        // The same tool's other calls this session left waiting, in the order it asked for them.
         var also = new List<string>();
-        foreach (var other in await store.ListAsync("pending", 200, ct))
+        foreach (var other in (await store.ListAsync("pending", 200, CancellationToken.None)).OrderBy(a => a.Created))
         {
             if (other.Server == approval.Server && other.Tool == approval.Tool && other.Session == approval.Session
-                && other.Caller == TokenAuth.Host && await store.DecideAsync(other.Id, "running", null, time.GetUtcNow(), ct))
+                && other.Caller == TokenAuth.Host && await store.DecideAsync(other.Id, "running", null, time.GetUtcNow(), CancellationToken.None))
             {
-                await RunAsync(other, ct);
+                await FinishAsync(other, await CallOnceAsync(other), note);
                 also.Add(other.Id);
             }
         }
@@ -149,16 +152,14 @@ internal sealed class ApprovalService(
 
     public const double MaxRepeatMinutes = 240;
 
-    private async Task<DecisionResponse> RunAsync(Approval approval, CancellationToken ct)
+    private async Task<McpCallResponse> CallOnceAsync(Approval approval)
     {
-        var id = approval.Id;
         var arguments = JsonSerializer.Deserialize<JsonElement>(approval.ArgumentsJson);
-        logger.LogInformation("Approval {Id}: approved; running {Server}/{Tool}", id, approval.Server, approval.Tool);
-        McpCallResponse result;
+        logger.LogInformation("Approval {Id}: approved; running {Server}/{Tool}", approval.Id, approval.Server, approval.Tool);
         try
         {
             // The bridge's own lifetime, not the request's: a client hanging up mustn't cut a call short.
-            result = await gateway.CallAsync(
+            return await gateway.CallAsync(
                 new McpCallRequest(approval.Server, approval.Tool, arguments, approval.Session, approval.Run),
                 approval.Caller, lifetime.ApplicationStopping, approved: true);
         }
@@ -169,13 +170,17 @@ internal sealed class ApprovalService(
         }
         catch (Exception ex)
         {
-            result = McpCallResponse.Fail("failed", $"The bridge could not make the call: {ex.Message}");
+            return McpCallResponse.Fail("failed", $"The bridge could not make the call: {ex.Message}");
         }
+    }
 
-        await store.FinishAsync(id, "done", JsonSerializer.Serialize(result), CancellationToken.None);
+    /// <summary>Records the outcome (with <paramref name="note"/> for the session), proposes a rule if due, and tells the session.</summary>
+    private async Task<DecisionResponse> FinishAsync(Approval approval, McpCallResponse result, string? note)
+    {
+        await store.FinishAsync(approval.Id, "done", JsonSerializer.Serialize(result), note, CancellationToken.None);
         var proposal = result.IsError ? null : await ProposeAsync(approval, CancellationToken.None);
         await DeliverAsync(CancellationToken.None);
-        return new DecisionResponse(View((await store.GetAsync(id, CancellationToken.None))!), proposal);
+        return new DecisionResponse(View((await store.GetAsync(approval.Id, CancellationToken.None))!), proposal);
     }
 
     public async Task<IResult> RejectAsync(string id, string? reason, CancellationToken ct)

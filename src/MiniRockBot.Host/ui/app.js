@@ -522,8 +522,9 @@ async function loadThreadApprovals() {
     const approvals = await apiJson("/approvals?state=pending");
     if (state.thread !== thread) return;
     const mine = approvals.filter(a => a.session === thread.id);
-    // Cards being decided stay as they are; the others follow what is waiting now.
-    const busy = new Set([...box.querySelectorAll("[data-approval]")].filter(c => c.querySelector("button:disabled")).map(c => c.dataset.approval));
+    // Cards being decided stay as they are; the others, decided ones included, follow what is waiting now.
+    const busy = new Set([...box.querySelectorAll("[data-approval]")]
+      .filter(c => c.querySelector("button:disabled") && !c.dataset.decided).map(c => c.dataset.approval));
     for (const card of box.querySelectorAll("[data-approval]")) if (!busy.has(card.dataset.approval)) card.remove();
     box.append(...mine.filter(a => !busy.has(a.id)).map(a => approvalCard(a, siblingsOf(a, mine))));
     setBadge("approvals-badge", approvals.length);
@@ -554,6 +555,9 @@ async function decide(button, id, action, result, repeatMinutes) {
         decision.proposal ? el("p", { class: "muted" }, "You keep approving this call: the Approvals tab proposes a rule you can accept.") : "");
     }
     refreshCounts();
+    button.closest("[data-approval]")?.setAttribute("data-decided", "1");
+    // Calls approved along with this one are decided too: their cards go.
+    for (const other of decision.alsoApproved || []) document.querySelectorAll(`[data-approval="${CSS.escape(other)}"]`).forEach(c => c.remove());
     if (!$("tab-approvals").hidden) loadRules().catch(() => {});
   } catch (error) {
     result.replaceChildren(el("p", { class: "error" }, String(error.message || error)));

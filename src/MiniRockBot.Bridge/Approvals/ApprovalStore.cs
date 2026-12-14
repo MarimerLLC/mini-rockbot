@@ -143,11 +143,12 @@ internal sealed class ApprovalStore
     }
 
     /// <summary>Records how a running approval ended, to be delivered to its session.</summary>
-    public async Task FinishAsync(string id, string state, string resultJson, CancellationToken ct)
+    public async Task FinishAsync(string id, string state, string resultJson, string? note, CancellationToken ct)
     {
         await using var connection = await OpenAsync(ct);
-        await ExecuteAsync(connection, "UPDATE approvals SET state = $state, result = $result WHERE id = $id AND state = 'running';", ct,
-            ("$state", state), ("$result", resultJson), ("$id", id));
+        await ExecuteAsync(connection,
+            "UPDATE approvals SET state = $state, result = $result, reason = COALESCE($note, reason) WHERE id = $id AND state = 'running';", ct,
+            ("$state", state), ("$result", resultJson), ("$note", note), ("$id", id));
     }
 
     public async Task MarkDeliveredAsync(string id, CancellationToken ct)
@@ -262,7 +263,10 @@ internal sealed class ApprovalStore
         }
     }
 
-    /// <summary>Removes an accepted rule or a grant; false when there was none. A rule's proposal is not made again.</summary>
+    /// <summary>
+    /// Removes an accepted rule or a grant; false when there was none. A removed rule is not proposed
+    /// again: the approvals behind it still count, so it would come back at the very next one.
+    /// </summary>
     public async Task<bool> RemoveRuleAsync(string id, CancellationToken ct)
     {
         await using var connection = await OpenAsync(ct);

@@ -349,7 +349,9 @@ public sealed class ApprovalTests
         CollectionAssert.AreEqual(new[] { second }, decision.AlsoApproved.ToArray());
         Assert.AreEqual("done", (await GetAsync(second)).State);
         Assert.AreEqual("pending", (await GetAsync(elsewhere)).State, "another session's call still waits");
-        StringAssert.Contains(_host.Events.First().Text, "without asking for the next 30 minutes");
+        Assert.HasCount(2, _host.Events);
+        Assert.IsTrue(_host.Events.All(e => e.Text.Contains("also lets this session call notes/send_note without asking until")), "both outcomes say so");
+        StringAssert.Contains(_host.Events[1].Text, "sent slot 2", "the waiting calls ran in the order they were asked");
 
         Assert.AreEqual("sent slot 3", Text(await CallAsync("send_note", new { text = "slot 3" })));
         IdOf(await CallAsync("send_note", new { text = "slot 3" }, session: "s2"));
@@ -369,8 +371,18 @@ public sealed class ApprovalTests
         var id = IdOf(await CallAsync("send_note", new { text = "x" }));
 
         using var tooLong = await DecideAsync(id, "approve", new { repeatMinutes = 100000 });
-        Assert.AreEqual(HttpStatusCode.BadRequest, tooLong.StatusCode);
+        using var tooShort = await DecideAsync(id, "approve", new { repeatMinutes = 0.5 });
+        Assert.AreEqual((HttpStatusCode.BadRequest, HttpStatusCode.BadRequest), (tooLong.StatusCode, tooShort.StatusCode));
         Assert.AreEqual("pending", (await GetAsync(id)).State);
+
+        // A script's call, or one with no session, can't let calls repeat: refused, not quietly approved once.
+        using var rb = Client(SandboxToken);
+        var byScript = IdOf(await CallAsync("send_note", new { text = "script" }, rb));
+        var noSession = IdOf(await CallAsync("send_note", new { text = "nobody" }, session: null));
+        using var scriptRepeat = await DecideAsync(byScript, "approve", new { repeatMinutes = 30 });
+        using var noSessionRepeat = await DecideAsync(noSession, "approve", new { repeatMinutes = 30 });
+        Assert.AreEqual((HttpStatusCode.BadRequest, HttpStatusCode.BadRequest), (scriptRepeat.StatusCode, noSessionRepeat.StatusCode));
+        Assert.AreEqual(("pending", "pending"), ((await GetAsync(byScript)).State, (await GetAsync(noSession)).State));
 
         using var approved = await DecideAsync(id, "approve", new { repeatMinutes = 5 });
         Assert.AreEqual(HttpStatusCode.OK, approved.StatusCode);
@@ -384,6 +396,24 @@ public sealed class ApprovalTests
         Assert.IsFalse((await _http.GetFromJsonAsync<List<RuleView>>("/approvals/rules"))!.Any(r => r.Session == "s3"));
         IdOf(await CallAsync("send_note", new { text = "z" }, session: "s3"));
         Assert.IsEmpty(await store.GrantsAsync(now.AddMinutes(6), default), "the 5-minute grant ends");
+    }
+
+    [TestMethod]
+    public async Task ACallThatFails_MakesNoGrant_AndRunsNoOtherCall()
+    {
+        await StartBridgeAsync();
+        var first = IdOf(await CallAsync("send_note", new { text = "fail" }));
+        var second = IdOf(await CallAsync("send_note", new { text = "slot 2" }));
+
+        using var approved = await DecideAsync(first, "approve", new { repeatMinutes = 30 });
+
+        var decision = (await approved.Content.ReadFromJsonAsync<DecisionResponse>())!;
+        Assert.IsTrue(decision.Approval.Result!.IsError);
+        Assert.IsNull(decision.Grant);
+        Assert.IsEmpty(decision.AlsoApproved);
+        Assert.AreEqual("pending", (await GetAsync(second)).State);
+        Assert.IsEmpty((await _http.GetFromJsonAsync<List<RuleView>>("/approvals/rules"))!);
+        Assert.IsFalse(_host.Events.Single().Text.Contains("without asking"));
     }
 
     [TestMethod]
