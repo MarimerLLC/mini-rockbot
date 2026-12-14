@@ -278,6 +278,114 @@ public sealed class ApprovalTests
         Assert.AreEqual(3, _server.State.Sends);
     }
 
+    private async Task<ProposalView> ProposeAsync(string text)
+    {
+        ProposalView? proposal = null;
+        for (var i = 0; i < 3; i++)
+        {
+            using var approved = await DecideAsync(IdOf(await CallAsync("send_note", new { text })), "approve");
+            proposal ??= (await approved.Content.ReadFromJsonAsync<DecisionResponse>())!.Proposal;
+        }
+        return proposal!;
+    }
+
+    [TestMethod]
+    public async Task AnAcceptedProposal_BecomesARule_UntilTheUserRemovesIt()
+    {
+        await StartBridgeAsync();
+        var proposal = await ProposeAsync("standup");
+
+        using var accepted = await _http.PostAsJsonAsync($"/approvals/proposals/{proposal.Key}/accept", new { });
+
+        Assert.AreEqual(HttpStatusCode.OK, accepted.StatusCode);
+        Assert.IsEmpty((await _http.GetFromJsonAsync<List<ProposalView>>("/approvals/proposals"))!, "a decided proposal isn't shown again");
+        var rule = (await _http.GetFromJsonAsync<List<RuleView>>("/approvals/rules"))!.Single();
+        Assert.AreEqual(("accepted", proposal.Key), (rule.Source, rule.Id));
+        Assert.AreEqual("sent standup", Text(await CallAsync("send_note", new { text = "standup" })));
+        IdOf(await CallAsync("send_note", new { text = "something else" }));
+        using var again = await _http.PostAsJsonAsync($"/approvals/proposals/{proposal.Key}/accept", new { });
+        Assert.AreEqual(HttpStatusCode.NotFound, again.StatusCode);
+
+        using var removed = await _http.DeleteAsync($"/approvals/rules/{proposal.Key}");
+
+        Assert.AreEqual(HttpStatusCode.OK, removed.StatusCode);
+        using var approvedAgain = await DecideAsync(IdOf(await CallAsync("send_note", new { text = "standup" })), "approve");
+        Assert.IsNull((await approvedAgain.Content.ReadFromJsonAsync<DecisionResponse>())!.Proposal);
+        Assert.AreEqual(5, _server.State.Sends);
+        Assert.IsEmpty((await _http.GetFromJsonAsync<List<ProposalView>>("/approvals/proposals"))!, "a removed rule isn't proposed again");
+    }
+
+    [TestMethod]
+    public async Task ADismissedProposal_IsGone_AndTheSandboxCannotDecideRules()
+    {
+        await StartBridgeAsync();
+        var proposal = await ProposeAsync("standup");
+        using var rb = Client(SandboxToken);
+
+        using var byScript = await rb.PostAsJsonAsync($"/approvals/proposals/{proposal.Key}/accept", new { });
+        using var rulesByScript = await rb.GetAsync("/approvals/rules");
+        using var dismissed = await _http.PostAsJsonAsync($"/approvals/proposals/{proposal.Key}/dismiss", new { });
+
+        Assert.AreEqual(HttpStatusCode.Unauthorized, byScript.StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, rulesByScript.StatusCode);
+        Assert.AreEqual(HttpStatusCode.OK, dismissed.StatusCode);
+        Assert.IsEmpty((await _http.GetFromJsonAsync<List<ProposalView>>("/approvals/proposals"))!);
+        Assert.IsEmpty((await _http.GetFromJsonAsync<List<RuleView>>("/approvals/rules"))!);
+        IdOf(await CallAsync("send_note", new { text = "standup" }));
+    }
+
+    [TestMethod]
+    public async Task ApprovingWithARepeatWindow_LetsThatSessionRepeatTheTool_AndRunsItsOtherWaitingCalls()
+    {
+        await StartBridgeAsync();
+        var first = IdOf(await CallAsync("send_note", new { text = "slot 1" }));
+        var second = IdOf(await CallAsync("send_note", new { text = "slot 2" }));
+        var elsewhere = IdOf(await CallAsync("send_note", new { text = "other chat" }, session: "s2"));
+
+        using var approved = await DecideAsync(first, "approve", new { repeatMinutes = 30 });
+
+        var decision = (await approved.Content.ReadFromJsonAsync<DecisionResponse>())!;
+        Assert.AreEqual(("grant", "s1"), (decision.Grant!.Source, decision.Grant.Session));
+        CollectionAssert.AreEqual(new[] { second }, decision.AlsoApproved.ToArray());
+        Assert.AreEqual("done", (await GetAsync(second)).State);
+        Assert.AreEqual("pending", (await GetAsync(elsewhere)).State, "another session's call still waits");
+        StringAssert.Contains(_host.Events.First().Text, "without asking for the next 30 minutes");
+
+        Assert.AreEqual("sent slot 3", Text(await CallAsync("send_note", new { text = "slot 3" })));
+        IdOf(await CallAsync("send_note", new { text = "slot 3" }, session: "s2"));
+        using var rb = Client(SandboxToken);
+        IdOf(await CallAsync("send_note", new { text = "a script naming s1" }, rb));
+        Assert.AreEqual(3, _server.State.Sends);
+
+        using var removed = await _http.DeleteAsync($"/approvals/rules/{decision.Grant.Id}");
+        Assert.AreEqual(HttpStatusCode.OK, removed.StatusCode);
+        IdOf(await CallAsync("send_note", new { text = "slot 4" }));
+    }
+
+    [TestMethod]
+    public async Task ARepeatWindow_IsBounded_AndEnds()
+    {
+        await StartBridgeAsync();
+        var id = IdOf(await CallAsync("send_note", new { text = "x" }));
+
+        using var tooLong = await DecideAsync(id, "approve", new { repeatMinutes = 100000 });
+        Assert.AreEqual(HttpStatusCode.BadRequest, tooLong.StatusCode);
+        Assert.AreEqual("pending", (await GetAsync(id)).State);
+
+        using var approved = await DecideAsync(id, "approve", new { repeatMinutes = 5 });
+        Assert.AreEqual(HttpStatusCode.OK, approved.StatusCode);
+        Assert.AreEqual("sent y", Text(await CallAsync("send_note", new { text = "y" })));
+
+        // An ended grant lets nothing through, and isn't listed.
+        var store = _bridge!.Services.GetRequiredService<ApprovalStore>();
+        var now = DateTimeOffset.UtcNow;
+        await store.AddGrantAsync("notes", "send_note", "s3", now.AddMinutes(-10), now.AddSeconds(-1), default);
+        Assert.IsFalse((await store.GrantsAsync(now, default)).Any(g => g.Session == "s3"));
+        Assert.IsFalse((await _http.GetFromJsonAsync<List<RuleView>>("/approvals/rules"))!.Any(r => r.Session == "s3"));
+        IdOf(await CallAsync("send_note", new { text = "z" }, session: "s3"));
+        Assert.IsEmpty(await store.GrantsAsync(now.AddMinutes(6), default), "the 5-minute grant ends");
+    }
+
     [TestMethod]
     public async Task AnApprovalNobodyDecides_Expires_AndTheSessionIsTold()
     {
