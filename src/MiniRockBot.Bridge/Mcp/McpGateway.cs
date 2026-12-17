@@ -105,8 +105,13 @@ internal sealed class McpGateway(
                 });
             var resources = (await client.ListResourcesAsync(cancellationToken: token)).Select(r => r.ProtocolResource)
                 .Select(r => Describe(r.Uri, r.Title ?? r.Name, r.MimeType, r.Description));
-            var templates = (await client.ListResourceTemplatesAsync(cancellationToken: token)).Select(t => t.ProtocolResourceTemplate)
-                .Select(t => Describe(t.UriTemplate, t.Title ?? t.Name, t.MimeType, t.Description));
+            IEnumerable<string> templates = [];
+            try
+            {
+                templates = (await client.ListResourceTemplatesAsync(cancellationToken: token)).Select(t => t.ProtocolResourceTemplate)
+                    .Select(t => Describe(t.UriTemplate, t.Title ?? t.Name, t.MimeType, t.Description)).ToList();
+            }
+            catch (McpProtocolException ex) when (ex.ErrorCode == McpErrorCode.MethodNotFound) { } // no templates handler
             return Listed($"Resources on {name}:", resources) + Listed($"Resource templates on {name} (fill in the {{placeholders}} to read one):", templates) is { Length: > 0 } text
                 ? Text(text.TrimEnd()) : Text($"MCP server '{name}' lists no resources now.");
         }, ct);
@@ -116,10 +121,12 @@ internal sealed class McpGateway(
     public Task<McpCallResponse> PromptAsync(McpPromptRequest request, CancellationToken ct)
     {
         var prompt = request.Name?.Trim();
-        if (request.Arguments is { ValueKind: not (JsonValueKind.Object or JsonValueKind.Null or JsonValueKind.Undefined) })
+        if (request.Arguments is { ValueKind: not (JsonValueKind.Object or JsonValueKind.Null or JsonValueKind.Undefined) }
+            || request.Arguments is { ValueKind: JsonValueKind.Object } bad && bad.EnumerateObject().Any(p => p.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array))
             return Task.FromResult(McpCallResponse.Fail("invalid-arguments", "arguments must be a JSON object of strings."));
         var arguments = request.Arguments is { ValueKind: JsonValueKind.Object } given
-            ? given.EnumerateObject().ToDictionary(p => p.Name, p => (object?)(p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : p.Value.GetRawText()))
+            ? given.EnumerateObject().Where(p => p.Value.ValueKind != JsonValueKind.Null)
+                .ToDictionary(p => p.Name, p => (object?)(p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : p.Value.GetRawText()))
             : null;
         return ReadOnlyAsync(request.Server, "prompt", prompt, c => c.Prompts is null ? "offers no prompts" : null, async (client, name, token) =>
         {
@@ -384,7 +391,8 @@ internal sealed class McpGateway(
         }
         catch (UrlElicitationRequiredException ex)
         {
-            return (urlSteps.Required(server.Name, toolName, request.Session, ex), null);
+            // Only the Host names the session reliably; a script may name any.
+            return (await urlSteps.RequiredAsync(server.Name, toolName, caller == TokenAuth.Host ? request.Session : null, ex, ct), null);
         }
         catch (McpProtocolException ex)
         {

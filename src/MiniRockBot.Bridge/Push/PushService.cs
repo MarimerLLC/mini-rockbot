@@ -86,18 +86,19 @@ internal sealed class PushService(IHttpClientFactory clients, IOptionsMonitor<Br
     }
 
     /// <summary>A server needs the user to finish a step in a browser (-32042); the link goes only here, never to the agent.</summary>
-    public async Task LinkAsync(string server, string message, string url, string? session, CancellationToken ct)
+    /// <returns>Whether the push went out; without one the user has no way to open the link.</returns>
+    public async Task<bool> LinkAsync(string server, string message, string url, string? session, CancellationToken ct)
     {
-        await Task.Yield();
         try
         {
             var text = $"{server} needs you to finish a step in a browser{(session is null ? "" : $" (session {session})")}:\n" +
-                $"{Cut(message, MaxBytes - 1200)}\n{url}";
-            await TrySendAsync(ApprovalTopic, $"{server} needs you", text, 4, ["link"], ct);
+                $"{Cut(message, Math.Max(0, MaxBytes - 800 - System.Text.Encoding.UTF8.GetByteCount(url)))}\n{url}";
+            return await TrySendAsync(ApprovalTopic, $"{server} needs you", text, 4, ["link"], ct);
         }
         catch (Exception ex)
         {
             logger.LogWarning("The push for {Server}'s link failed: {Error}", server, ex.Message);
+            return false;
         }
     }
 
