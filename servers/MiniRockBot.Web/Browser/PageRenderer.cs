@@ -10,11 +10,12 @@ namespace MiniRockBot.Web.Browser;
 internal sealed record RenderedPage(string FinalUrl, int HttpStatus, string Title, string Html, bool ConsentDismissed);
 
 /// <summary>
-/// Loads one page in a throwaway Chromium context (no cookies or storage carry over), routes
-/// every request through the <see cref="NetworkGuard"/>, clicks away a consent banner if there is
+/// Loads one page in a throwaway Chromium context (no cookies or storage carry over), checks
+/// every request against the <see cref="NetworkGuard"/> and makes every connection through the
+/// <see cref="GuardProxy"/>, which checks the address actually used, clicks away a consent banner if there is
 /// one, waits for the page to settle and returns the rendered DOM. Anonymous by design.
 /// </summary>
-internal sealed class PageRenderer(WebOptions options, NetworkGuard guard, ILogger<PageRenderer> logger) : IAsyncDisposable
+internal sealed class PageRenderer(WebOptions options, NetworkGuard guard, GuardProxy proxy, ILogger<PageRenderer> logger) : IAsyncDisposable
 {
     // The default headless user agent says "HeadlessChrome", which many sites refuse.
     internal const string UserAgent =
@@ -71,13 +72,14 @@ internal sealed class PageRenderer(WebOptions options, NetworkGuard guard, ILogg
             using var cancel = ct.Register(() => _ = page.CloseAsync());
             var response = await page.GotoAsync(uri.ToString(), new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = timeout });
 
-            // A redirect hop is not routed through the guard; check where the page ended up.
-            if (Uri.TryCreate(page.Url, UriKind.Absolute, out var landed) && !await guard.IsAllowedAsync(landed, dnsCache, ct))
-                throw new InvalidOperationException("The page redirected to a private or local network address.");
-
             await SettleAsync(page, LoadState.Load);
             var dismissed = await ConsentDismisser.TryDismissAsync(page);
             await SettleAsync(page, LoadState.NetworkIdle);
+
+            // Redirect hops and later navigations aren't routed; the proxy refused any private
+            // connection, and this says so plainly if the page still ended up at such an address.
+            if (Uri.TryCreate(page.Url, UriKind.Absolute, out var landed) && !await guard.IsAllowedAsync(landed, dnsCache, ct))
+                throw new InvalidOperationException("The page went to a private or local network address.");
 
             var html = await page.ContentAsync();
             var title = await page.TitleAsync();
@@ -125,7 +127,14 @@ internal sealed class PageRenderer(WebOptions options, NetworkGuard guard, ILogg
             }
             _playwright ??= await Playwright.CreateAsync();
             // Containers give /dev/shm 64 MB by default, too little for Chromium.
-            _browser = await _playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions { Headless = true, Args = ["--disable-dev-shm-usage"] });
+            _browser = await _playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions
+            {
+                Headless = true,
+                Args = ["--disable-dev-shm-usage"],
+                // Every connection through the guard. "<-loopback>" drops Chromium's built-in
+                // exemption for localhost, which would otherwise go around the proxy.
+                Proxy = new Proxy { Server = proxy.Start(), Bypass = "<-loopback>" },
+            });
             logger.LogInformation("Chromium {Version} launched", _browser.Version);
             return _browser;
         }

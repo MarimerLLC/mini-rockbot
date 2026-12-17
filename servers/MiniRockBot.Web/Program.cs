@@ -16,6 +16,7 @@ var options = builder.Configuration.GetSection("Web").Get<WebOptions>() ?? new W
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton<NetworkGuard>();
 builder.Services.AddSingleton<BraveSearch>();
+builder.Services.AddSingleton<GuardProxy>();
 builder.Services.AddSingleton<PageRenderer>();
 builder.Services.AddSingleton<PageFetcher>();
 

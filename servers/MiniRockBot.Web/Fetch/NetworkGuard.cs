@@ -47,9 +47,15 @@ internal sealed class NetworkGuard(WebOptions options)
     /// Connects the plain HTTP client, refusing hosts that resolve to a private or local address.
     /// Checking here, at connect time, covers redirects and leaves no gap between check and use.
     /// </summary>
-    public async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken ct)
+    public async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken ct) =>
+        new NetworkStream(await ConnectSocketAsync(context.DnsEndPoint.Host, context.DnsEndPoint.Port, ct), ownsSocket: true);
+
+    /// <summary>
+    /// Resolves <paramref name="host"/> and connects to it, unless any of its addresses is private
+    /// or local. The browser's proxy connects through this too, so both paths check what they use.
+    /// </summary>
+    public async Task<Socket> ConnectSocketAsync(string host, int port, CancellationToken ct)
     {
-        var host = context.DnsEndPoint.Host;
         var addresses = await ResolveAsync(host, ct);
         if (!options.AllowPrivateNetworks && !addresses.All(IsPublic))
             throw new HttpRequestException($"{host} is a private or local network address; only public sites can be fetched.");
@@ -57,8 +63,8 @@ internal sealed class NetworkGuard(WebOptions options)
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         try
         {
-            await socket.ConnectAsync(addresses, context.DnsEndPoint.Port, ct);
-            return new NetworkStream(socket, ownsSocket: true);
+            await socket.ConnectAsync(addresses, port, ct);
+            return socket;
         }
         catch
         {
@@ -78,11 +84,30 @@ internal sealed class NetworkGuard(WebOptions options)
         return addresses.Length > 0 ? addresses : throw new SocketException((int)SocketError.HostNotFound);
     }
 
+    /// <summary>
+    /// The IPv4 address an IPv6 address carries and leads to, when it carries one: IPv4-mapped
+    /// (::ffff:a.b.c.d), IPv4-compatible (::a.b.c.d), NAT64 (64:ff9b::a.b.c.d) and 6to4 (2002:a.b.c.d::).
+    /// </summary>
+    internal static IPAddress Embedded(IPAddress address)
+    {
+        if (address.AddressFamily != AddressFamily.InterNetworkV6)
+            return address;
+        if (address.IsIPv4MappedToIPv6)
+            return address.MapToIPv4();
+        var b = address.GetAddressBytes();
+        if (b.Take(12).All(x => x == 0) && !(b[12] == 0 && b[13] == 0 && b[14] == 0 && b[15] <= 1))
+            return new IPAddress(b[12..16]);                       // ::a.b.c.d (not :: or ::1)
+        if (b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4..12].All(x => x == 0))
+            return new IPAddress(b[12..16]);                       // 64:ff9b::/96
+        if (b[0] == 0x20 && b[1] == 0x02)
+            return new IPAddress(b[2..6]);                         // 2002::/16
+        return address;
+    }
+
     /// <summary>True for addresses on the public internet.</summary>
     internal static bool IsPublic(IPAddress address)
     {
-        if (address.IsIPv4MappedToIPv6)
-            address = address.MapToIPv4();
+        address = Embedded(address);
         if (IPAddress.IsLoopback(address) || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any))
             return false;
 
@@ -101,7 +126,8 @@ internal sealed class NetworkGuard(WebOptions options)
         if (address.AddressFamily == AddressFamily.InterNetworkV6)
         {
             return !(address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || address.IsIPv6Multicast ||
-                     (b[0] & 0xFE) == 0xFC);                        // fc00::/7 unique local
+                     (b[0] & 0xFE) == 0xFC ||                       // fc00::/7 unique local
+                     (b[0] == 0x01 && b[1] == 0 && b.Skip(2).Take(6).All(x => x == 0))); // 100::/64 discard
         }
         return false;
     }

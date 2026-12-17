@@ -48,6 +48,16 @@ public sealed class WebServerTests
         _site.MapGet("/big", () => Results.Bytes(new byte[4096], "application/octet-stream"));
         _site.MapGet("/forbidden", () => Results.StatusCode(403));
         _site.MapGet("/private", () => Results.StatusCode(401));
+        _site.MapGet("/webforms", () => Results.Content(
+            "<html><body><form id=\"aspnetForm\"><div>" + string.Concat(Enumerable.Repeat("Council minutes for the March meeting. ", 20)) +
+            "</div></form></body></html>", "text/html"));
+        _site.MapGet("/brief", () => Results.Content(
+            "<html><body><header><form><input type=\"password\"></form></header><div hidden><input type=PASSWORD></div>" +
+            "<p>" + string.Concat(Enumerable.Repeat("A short news brief. ", 15)) + "</p></body></html>", "text/html"));
+        _site.MapGet("/app.js", () => Results.Content(
+            "document.getElementById('root').innerHTML = '<p>' + 'Rendered by script. '.repeat(20) + '</p>';", "text/javascript"));
+        _site.MapGet("/script-spa", () => Results.Content(
+            "<html><head><title>Script app</title></head><body><div id=\"root\"></div><script src=\"/app.js\"></script></body></html>", "text/html"));
         _site.MapGet("/login", () => Results.Content(
             "<html><body><h1>Sign in</h1><form><input name=user><input type=\"password\" name=pw></form></body></html>", "text/html"));
         _site.MapGet("/repos/acme/falcon/issues/7", () => Results.Content(
@@ -88,7 +98,7 @@ public sealed class WebServerTests
         foreach (var name in new[] { BraveSearch.HttpClientName, PageFetcher.HttpClientName, PageFetcher.GitHubClientName })
             services.AddHttpClient(name).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { ConnectCallback = guard.ConnectAsync, UseProxy = false });
         var factory = services.BuildServiceProvider().GetRequiredService<IHttpClientFactory>();
-        var renderer = new PageRenderer(options, guard, NullLogger<PageRenderer>.Instance);
+        var renderer = new PageRenderer(options, guard, new GuardProxy(guard, NullLogger<GuardProxy>.Instance), NullLogger<PageRenderer>.Instance);
         return new WebTools(
             new BraveSearch(factory, options, NullLogger<BraveSearch>.Instance) { Endpoint = $"{_base}/search" },
             new PageFetcher(factory, renderer, options, NullLogger<PageFetcher>.Instance) { GitHubApi = _base },
@@ -135,6 +145,51 @@ public sealed class WebServerTests
             StringAssert.Contains(text, "signed-in browser tool", path);
             Assert.DoesNotContain(PageFetcher.RenderUnavailable, text, path);
         }
+    }
+
+    [TestMethod]
+    public async Task Fetch_keeps_pages_wrapped_in_a_form_and_ignores_hidden_or_header_logins()
+    {
+        var webforms = TextOf(await Tools().FetchAsync($"{_base}/webforms"));
+        StringAssert.Contains(webforms, "Council minutes for the March meeting.");
+        Assert.DoesNotContain("web_fetch status", webforms);
+
+        var brief = TextOf(await Tools().FetchAsync($"{_base}/brief"));
+        StringAssert.Contains(brief, "A short news brief.");
+        Assert.DoesNotContain("web_fetch status", brief);
+    }
+
+    [TestMethod]
+    public async Task Fetch_renders_script_pages_in_the_browser()
+    {
+        var result = await Tools(o => o.Browser.Enabled = true).FetchAsync($"{_base}/script-spa");
+        var text = TextOf(result);
+        if (text.Contains("Headless rendering was tried and failed") && text.Contains("Executable doesn't exist"))
+            Assert.Inconclusive("Chromium for this Playwright version isn't installed here.");
+
+        StringAssert.Contains(text, "(via headless browser)", text);
+        StringAssert.Contains(text, "Rendered by script.");
+    }
+
+    [TestMethod]
+    public async Task The_browser_proxy_refuses_private_addresses()
+    {
+        var options = new WebOptions();
+        await using var proxy = new GuardProxy(new NetworkGuard(options), NullLogger<GuardProxy>.Instance);
+        var port = int.Parse(proxy.Start().Split(':')[^1]);
+        using var client = new System.Net.Sockets.TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, port);
+        var stream = client.GetStream();
+        await stream.WriteAsync(new byte[] { 5, 1, 0 });
+        var greeting = new byte[2];
+        await stream.ReadExactlyAsync(greeting);
+        CollectionAssert.AreEqual(new byte[] { 5, 0 }, greeting);
+
+        // CONNECT 169.254.169.254:80
+        await stream.WriteAsync(new byte[] { 5, 1, 0, 1, 169, 254, 169, 254, 0, 80 });
+        var reply = new byte[10];
+        await stream.ReadExactlyAsync(reply);
+        Assert.AreEqual(2, reply[1], "not allowed by ruleset");
     }
 
     [TestMethod]
@@ -206,9 +261,10 @@ public sealed class WebServerTests
     [TestMethod]
     public void Public_addresses_are_told_apart()
     {
-        foreach (var ip in new[] { "10.1.2.3", "172.20.0.1", "192.168.0.60", "127.0.0.1", "169.254.169.254", "100.119.138.35", "::1", "fd00::1", "fe80::1", "::ffff:10.0.0.1" })
+        foreach (var ip in new[] { "10.1.2.3", "172.20.0.1", "192.168.0.60", "127.0.0.1", "169.254.169.254", "100.119.138.35", "::1", "::", "fd00::1",
+                                   "fe80::1", "::ffff:10.0.0.1", "64:ff9b::a9fe:a9fe", "2002:c0a8:1::1", "::10.0.0.1" })
             Assert.IsFalse(NetworkGuard.IsPublic(IPAddress.Parse(ip)), ip);
-        foreach (var ip in new[] { "93.184.216.34", "1.1.1.1", "2606:4700:4700::1111" })
+        foreach (var ip in new[] { "93.184.216.34", "1.1.1.1", "2606:4700:4700::1111", "64:ff9b::101:101" })
             Assert.IsTrue(NetworkGuard.IsPublic(IPAddress.Parse(ip)), ip);
     }
 

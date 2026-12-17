@@ -65,8 +65,9 @@ internal sealed partial class PageFetcher(
             {
                 return await FetchGitHubAsync(item, url, ct);
             }
-            catch (HttpRequestException ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
+                // Any failure of the API (timeout, odd body): read the page itself instead.
                 logger.LogWarning("GitHub API request for {Url} failed: {Message}", url, ex.Message);
             }
         }
@@ -85,6 +86,12 @@ internal sealed partial class PageFetcher(
         try
         {
             page = await FetchHttpAsync(uri, ct);
+        }
+        catch (Exception ex) when (forced is not null && !ct.IsCancellationRequested)
+        {
+            // The forced render said more than nothing; keep it rather than report only the HTTP failure.
+            logger.LogInformation("HTTP fetch of {Url} failed after a render: {Message}", url, ex.Message);
+            return forced with { Note = forcedFailure };
         }
         catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.ServiceUnavailable
                                                && renderer.IsEnabled && forcedFailure is null)

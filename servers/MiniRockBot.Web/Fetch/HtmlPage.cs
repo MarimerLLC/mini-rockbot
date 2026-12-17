@@ -33,9 +33,10 @@ internal sealed record ConvertedPage(string Title, string Markdown, PageStatus S
 internal static partial class HtmlPage
 {
     // Noise without content. [hidden] covers banners and dialogs the page has not shown yet.
+    // Not <form>: ASP.NET WebForms pages wrap the whole body in one (RockBot strips it).
     internal const string NoiseSelector =
         "script, style, noscript, template, svg, iframe, nav, header, footer, aside, " +
-        "figure, picture, form, [hidden], [role=navigation], [role=banner], [role=contentinfo]";
+        "figure, picture, [hidden], [role=navigation], [role=banner], [role=contentinfo]";
 
     /// <summary>
     /// Containers of the common consent platforms, plus the plain ids and classes sites use for
@@ -98,13 +99,15 @@ internal static partial class HtmlPage
         });
         // Serialising escapes & in URLs, and the converter keeps the escape in link targets.
         var markdown = LinkTarget().Replace(converter.Convert(document.Body?.InnerHtml ?? html), m => m.Value.Replace("&amp;", "&"));
-        return new ConvertedPage(title.Trim(), markdown.Trim(), Classify(html, markdown, consent.Count > 0, shellMinContentChars));
+        // Looked for after the noise is gone, so a login box in a header or a hidden dialog doesn't count.
+        var signIn = document.QuerySelector("input[type=password i]") is not null;
+        return new ConvertedPage(title.Trim(), markdown.Trim(), Classify(html, markdown, consent.Count > 0, signIn, shellMinContentChars));
     }
 
-    public static PageStatus Classify(string rawHtml, string markdown, bool consentElementFound, int minContentChars)
+    public static PageStatus Classify(string rawHtml, string markdown, bool consentElementFound, bool signInForm, int minContentChars)
     {
         var readable = ReadableLength(markdown);
-        if (readable < LoginMaxChars && PasswordInput().IsMatch(rawHtml))
+        if (signInForm && readable < LoginMaxChars)
             return PageStatus.LoginRequired;
         if (readable >= minContentChars)
             return PageStatus.Ok;
@@ -145,9 +148,6 @@ internal static partial class HtmlPage
     [GeneratedRegex(@"<(div|main)\b[^>]*\bid\s*=\s*[""']?(root|app|__next|__nuxt|svelte)[""']?[^>]*>\s*</\1>|<app-root[^>]*>\s*</app-root>",
         RegexOptions.IgnoreCase)]
     private static partial Regex EmptyAppRoot();
-
-    [GeneratedRegex(@"<input\b[^>]*\btype\s*=\s*[""']?password", RegexOptions.IgnoreCase)]
-    private static partial Regex PasswordInput();
 
     [GeneratedRegex(@"\]\([^)\s]*&amp;[^)]*\)")]
     private static partial Regex LinkTarget();
