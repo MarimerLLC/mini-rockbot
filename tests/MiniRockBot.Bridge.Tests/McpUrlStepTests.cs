@@ -69,12 +69,12 @@ public sealed class McpUrlStepTests
     [TestMethod]
     public async Task A_needed_browser_step_keeps_the_link_from_the_model_and_its_completion_reaches_the_session()
     {
-        var refused = await CallAsync("private_notes");
+        var refused = await CallAsync("open_vault");
 
         Assert.AreEqual("user-step-required", refused.Error);
         var text = string.Join("\n", refused.Content.Select(c => c.Text));
-        StringAssert.Contains(text, "Sign in to the notes.");
-        StringAssert.Contains(text, "call private_notes again");
+        StringAssert.Contains(text, "Sign in to the vault.");
+        StringAssert.Contains(text, "call open_vault again");
         Assert.DoesNotContain("https://signin.example", text, "the link goes to the user only");
 
         await CallAsync("finish_signin");
@@ -83,10 +83,10 @@ public sealed class McpUrlStepTests
             await Task.Delay(50);
         var finished = _host.Events.Single();
         Assert.AreEqual(("s1", "answer"), (finished.Session, finished.Kind));
-        StringAssert.Contains(finished.Text, "Call private_notes again now.");
+        StringAssert.Contains(finished.Text, "Call open_vault again now.");
 
-        var retried = await CallAsync("private_notes");
+        var retried = await CallAsync("open_vault");
         Assert.IsFalse(retried.IsError);
-        Assert.AreEqual("private note", retried.Content.Single().Text);
+        Assert.AreEqual("vault contents", retried.Content.Single().Text);
     }
 }

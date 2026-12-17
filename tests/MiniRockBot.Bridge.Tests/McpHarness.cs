@@ -172,11 +172,11 @@ internal sealed class HarnessTools(HarnessState state)
     }
 
     /// <summary>Refuses with -32042 until <see cref="FinishSignIn"/> ran, as a server that needs a browser sign-in first.</summary>
-    [McpServerTool(Name = "private_notes", ReadOnly = true), ToolDescription("Read the private notes; needs a sign-in.")]
+    [McpServerTool(Name = "open_vault", ReadOnly = true), ToolDescription("Open the vault; needs a sign-in.")]
     public string PrivateNotes() => state.SignedIn
-        ? "private note"
+        ? "vault contents"
         : throw new UrlElicitationRequiredException("Sign in first.",
-            [new ElicitRequestParams { Mode = "url", Url = "https://signin.example/start", ElicitationId = "step-1", Message = "Sign in to the notes." }]);
+            [new ElicitRequestParams { Mode = "url", Url = "https://signin.example/start", ElicitationId = "step-1", Message = "Sign in to the vault." }]);
 
     /// <summary>The user finished the sign-in: the server says so, as a real one does when its page completes.</summary>
     [McpServerTool(Name = "finish_signin"), ToolDescription("Test only: the browser sign-in is done.")]

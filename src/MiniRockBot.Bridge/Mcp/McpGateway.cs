@@ -29,10 +29,7 @@ public sealed record McpSearchResponse(IReadOnlyList<McpServerView> Servers, IRe
 /// <summary>Body of <c>POST /mcp/call</c>. The session and run say who is calling, and where an approved call's outcome goes.</summary>
 public sealed record McpCallRequest(string? Server, string? Tool, JsonElement? Arguments = null, string? Session = null, string? Run = null);
 
-/// <summary>
-/// Body of <c>POST /mcp/read</c>: a resource to read, or, without <see cref="Uri"/>, the request
-/// for the server's list of resources and templates. Reading changes nothing, so it is never gated.
-/// </summary>
+/// <summary>Body of <c>POST /mcp/read</c>: a resource to read, or, without <see cref="Uri"/>, the list. Never gated.</summary>
 public sealed record McpReadRequest(string? Server, string? Uri = null);
 
 /// <summary>Body of <c>POST /mcp/prompt</c>: a prompt to get with its arguments, or, without <see cref="Name"/>, the list.</summary>
@@ -92,117 +89,79 @@ internal sealed class McpGateway(
             ApprovalGate.Effect(t.Tool, SettingsOf(t.Server)), t.Tool.InputSchema))]);
     }
 
-    /// <summary>Most resources and templates one list shows.</summary>
+    /// <summary>Most resources, templates or prompts one list shows.</summary>
     internal const int MaxListed = 200;
 
-    /// <summary>
-    /// Reads a resource a server publishes, or lists them. Text comes back as text, binary as data
-    /// for the client to save, as with a tool result.
-    /// </summary>
-    public async Task<McpCallResponse> ReadAsync(McpReadRequest request, CancellationToken ct)
+    /// <summary>Reads a resource (text as text, binary as data to save, as a tool result), or lists them.</summary>
+    public Task<McpCallResponse> ReadAsync(McpReadRequest request, CancellationToken ct)
     {
         var uri = request.Uri?.Trim();
-        return await ReadOnlyAsync(request.Server, "read", string.IsNullOrEmpty(uri) ? "(list)" : uri,
-            c => c.Resources is null ? "publishes no resources" : null, async (server, name, token) =>
+        return ReadOnlyAsync(request.Server, "read", uri, c => c.Resources is null ? "publishes no resources" : null, async (client, name, token) =>
         {
             if (!string.IsNullOrEmpty(uri))
-            {
-                var read = await server.Client.ReadResourceAsync(uri, cancellationToken: token);
-                return McpResults.Map(new CallToolResult { Content = [.. read.Contents.Select(c => (ContentBlock)new EmbeddedResourceBlock { Resource = c })] });
-            }
-
-            var resources = await server.Client.ListResourcesAsync(cancellationToken: token);
-            var templates = await server.Client.ListResourceTemplatesAsync(cancellationToken: token);
-            var text = new System.Text.StringBuilder();
-            if (resources.Count == 0 && templates.Count == 0)
-                return new McpCallResponse(false, null, [new McpContentItem("text", $"MCP server '{name}' lists no resources now.")]);
-            if (resources.Count > 0)
-                text.AppendLine($"Resources on {name}:");
-            foreach (var r in resources.Take(MaxListed).Select(r => r.ProtocolResource))
-                text.AppendLine(Describe(r.Uri, r.Title ?? r.Name, r.MimeType, r.Description));
-            if (resources.Count > MaxListed)
-                text.AppendLine($"(and {resources.Count - MaxListed} more)");
-            if (templates.Count > 0)
-                text.AppendLine($"Resource templates on {name} (fill in the {{placeholders}} to read one):");
-            foreach (var t in templates.Take(MaxListed).Select(t => t.ProtocolResourceTemplate))
-                text.AppendLine(Describe(t.UriTemplate, t.Title ?? t.Name, t.MimeType, t.Description));
-            return new McpCallResponse(false, null, [new McpContentItem("text", text.ToString().TrimEnd())]);
-        }, ct);
-    }
-
-    /// <summary>
-    /// Gets a prompt a server offers, filled in with its arguments, or lists the prompts. Each
-    /// message comes back as a role line followed by its content.
-    /// </summary>
-    public async Task<McpCallResponse> PromptAsync(McpPromptRequest request, CancellationToken ct)
-    {
-        var promptName = request.Name?.Trim();
-        Dictionary<string, object?>? arguments = null;
-        if (request.Arguments is { ValueKind: JsonValueKind.Object } given)
-            arguments = given.EnumerateObject().ToDictionary(p => p.Name,
-                p => (object?)(p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : p.Value.GetRawText()), StringComparer.Ordinal);
-        else if (request.Arguments is not (null or { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined }))
-            return McpCallResponse.Fail("invalid-arguments", "arguments must be a JSON object of strings.");
-
-        return await ReadOnlyAsync(request.Server, "prompt", string.IsNullOrEmpty(promptName) ? "(list)" : promptName,
-            c => c.Prompts is null ? "offers no prompts" : null, async (server, name, token) =>
-        {
-            if (!string.IsNullOrEmpty(promptName))
-            {
-                var got = await server.Client.GetPromptAsync(promptName, arguments, cancellationToken: token);
-                List<ContentBlock> blocks = [];
-                if (!string.IsNullOrWhiteSpace(got.Description))
-                    blocks.Add(new TextContentBlock { Text = got.Description.Trim() });
-                foreach (var message in got.Messages)
+                return McpResults.Map(new CallToolResult
                 {
-                    blocks.Add(new TextContentBlock { Text = $"[{message.Role.ToString().ToLowerInvariant()}]" });
-                    blocks.Add(message.Content);
-                }
-                return McpResults.Map(new CallToolResult { Content = blocks });
-            }
+                    Content = [.. (await client.ReadResourceAsync(uri, cancellationToken: token)).Contents.Select(c => (ContentBlock)new EmbeddedResourceBlock { Resource = c })],
+                });
+            var resources = (await client.ListResourcesAsync(cancellationToken: token)).Select(r => r.ProtocolResource)
+                .Select(r => Describe(r.Uri, r.Title ?? r.Name, r.MimeType, r.Description));
+            var templates = (await client.ListResourceTemplatesAsync(cancellationToken: token)).Select(t => t.ProtocolResourceTemplate)
+                .Select(t => Describe(t.UriTemplate, t.Title ?? t.Name, t.MimeType, t.Description));
+            return Listed($"Resources on {name}:", resources) + Listed($"Resource templates on {name} (fill in the {{placeholders}} to read one):", templates) is { Length: > 0 } text
+                ? Text(text.TrimEnd()) : Text($"MCP server '{name}' lists no resources now.");
+        }, ct);
+    }
 
-            var prompts = await server.Client.ListPromptsAsync(cancellationToken: token);
-            if (prompts.Count == 0)
-                return new McpCallResponse(false, null, [new McpContentItem("text", $"MCP server '{name}' offers no prompts now.")]);
-            var text = new System.Text.StringBuilder($"Prompts on {name}:\n");
-            foreach (var p in prompts.Take(MaxListed).Select(p => p.ProtocolPrompt))
+    /// <summary>Gets a prompt filled in with its arguments (each message a role line, then its content), or lists them.</summary>
+    public Task<McpCallResponse> PromptAsync(McpPromptRequest request, CancellationToken ct)
+    {
+        var prompt = request.Name?.Trim();
+        if (request.Arguments is { ValueKind: not (JsonValueKind.Object or JsonValueKind.Null or JsonValueKind.Undefined) })
+            return Task.FromResult(McpCallResponse.Fail("invalid-arguments", "arguments must be a JSON object of strings."));
+        var arguments = request.Arguments is { ValueKind: JsonValueKind.Object } given
+            ? given.EnumerateObject().ToDictionary(p => p.Name, p => (object?)(p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : p.Value.GetRawText()))
+            : null;
+        return ReadOnlyAsync(request.Server, "prompt", prompt, c => c.Prompts is null ? "offers no prompts" : null, async (client, name, token) =>
+        {
+            if (!string.IsNullOrEmpty(prompt))
             {
-                text.AppendLine(Describe(p.Name, p.Title, null, p.Description));
-                foreach (var a in p.Arguments ?? [])
-                    text.AppendLine($"  {a.Name}{(a.Required == true ? " (required)" : "")}{(string.IsNullOrWhiteSpace(a.Description) ? "" : $": {a.Description.Trim()}")}");
+                var got = await client.GetPromptAsync(prompt, arguments, cancellationToken: token);
+                return McpResults.Map(new CallToolResult
+                {
+                    Content = [.. string.IsNullOrWhiteSpace(got.Description) ? [] : new ContentBlock[] { new TextContentBlock { Text = got.Description.Trim() } },
+                               .. got.Messages.SelectMany(m => new[] { new TextContentBlock { Text = $"[{m.Role.ToString().ToLowerInvariant()}]" }, m.Content })],
+                });
             }
-            return new McpCallResponse(false, null, [new McpContentItem("text", text.ToString().TrimEnd())]);
+            var prompts = (await client.ListPromptsAsync(cancellationToken: token)).Select(p => p.ProtocolPrompt).Select(p =>
+                Describe(p.Name, p.Title, null, p.Description) + string.Concat((p.Arguments ?? []).Select(a =>
+                    $"\n  {a.Name}{(a.Required == true ? " (required)" : "")}{(string.IsNullOrWhiteSpace(a.Description) ? "" : $": {a.Description.Trim()}")}")));
+            return Listed($"Prompts on {name}:", prompts) is { Length: > 0 } text ? Text(text.TrimEnd()) : Text($"MCP server '{name}' offers no prompts now.");
         }, ct);
     }
 
     /// <summary>
-    /// What reading resources and getting prompts share: the server must exist, be connected and
-    /// offer the feature; the request gets the server's timeout, and failures say why in words.
-    /// Nothing is gated, since nothing changes, and nothing is retried: a broken connection is the
-    /// connector's to restore.
+    /// What reading resources and getting prompts share: a connected server that offers the feature,
+    /// its timeout, failures in words. Never gated (nothing changes), never retried (the connector reconnects).
     /// </summary>
-    private async Task<McpCallResponse> ReadOnlyAsync(
-        string? serverName, string what, string target, Func<ServerCapabilities, string?> lacks,
-        Func<ConnectedServer, string, CancellationToken, Task<McpCallResponse>> run, CancellationToken ct)
+    private async Task<McpCallResponse> ReadOnlyAsync(string? serverName, string what, string? target, Func<ServerCapabilities, string?> lacks,
+        Func<McpClient, string, CancellationToken, Task<McpCallResponse>> run, CancellationToken ct)
     {
         var name = serverName?.Trim() ?? "";
         if (!options.CurrentValue.Servers.ContainsKey(name))
-            return McpCallResponse.Fail("unknown-server",
-                $"There is no MCP server '{name}'. Servers: {string.Join(", ", options.CurrentValue.Servers.Keys.Order())}.");
+            return McpCallResponse.Fail("unknown-server", $"There is no MCP server '{name}'. Servers: {string.Join(", ", options.CurrentValue.Servers.Keys.Order())}.");
         using var lease = connections.Lease(name);
         if (lease is null)
             return Unavailable(name);
-        var server = lease.Server;
-        if (lacks(server.Client.ServerCapabilities ?? new ServerCapabilities()) is { } missing)
+        var client = lease.Server.Client;
+        if (lacks(client.ServerCapabilities ?? new ServerCapabilities()) is { } missing)
             return McpCallResponse.Fail("unsupported", $"MCP server '{name}' {missing}; use its tools (mcp_search).");
-
-        var seconds = Math.Max(1, server.Settings.TimeoutSeconds);
+        var seconds = Math.Max(1, lease.Server.Settings.TimeoutSeconds);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
-        logger.LogInformation("MCP {What} {Server} {Target}", what, name, target);
+        logger.LogInformation("MCP {What} {Server} {Target}", what, name, string.IsNullOrEmpty(target) ? "(list)" : target);
         try
         {
-            return await run(server, name, timeout.Token);
+            return await run(client, name, timeout.Token);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -214,18 +173,26 @@ internal sealed class McpGateway(
         }
         catch (Exception ex) when (McpOAuth.IsSignInRequired(ex))
         {
-            await connector.DropAsync(name, server.Client, "the server refused the stored sign-in");
+            await connector.DropAsync(name, client, "the server refused the stored sign-in");
             return McpCallResponse.Fail("sign-in-required", McpOAuth.SignInRequiredMessage(name));
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            logger.LogWarning("MCP {What} {Server} {Target} failed: {Error}", what, name, target, ex.Message);
+            logger.LogWarning("MCP {What} {Server} failed: {Error}", what, name, ex.Message);
             return McpCallResponse.Fail("failed", $"The {what} from MCP server '{name}' failed: {McpConnector.Describe(ex)}.");
         }
     }
 
-    private static string Describe(string uri, string? title, string? mimeType, string? description) =>
-        $"- {uri}{(string.IsNullOrWhiteSpace(title) ? "" : $" ({title}{(mimeType is null ? "" : $", {mimeType}")})")}" +
+    private static McpCallResponse Text(string text) => new(false, null, [new McpContentItem("text", text)]);
+
+    private static string Listed(string heading, IEnumerable<string> lines)
+    {
+        var all = lines.ToList();
+        return all.Count == 0 ? "" : $"{heading}\n{string.Join("\n", all.Take(MaxListed))}{(all.Count > MaxListed ? $"\n(and {all.Count - MaxListed} more)" : "")}\n";
+    }
+
+    private static string Describe(string id, string? title, string? mimeType, string? description) =>
+        $"- {id}{(string.IsNullOrWhiteSpace(title) ? "" : $" ({title}{(mimeType is null ? "" : $", {mimeType}")})")}" +
         $"{(string.IsNullOrWhiteSpace(description) ? "" : $": {description.Trim()}")}";
 
     /// <summary>The server's settings now: the gate follows edits at once, without a reconnect.</summary>

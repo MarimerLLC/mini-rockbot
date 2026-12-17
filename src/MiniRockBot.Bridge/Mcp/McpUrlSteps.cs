@@ -57,17 +57,16 @@ internal sealed class McpUrlSteps(PushService push, HostEvents events, TimeProvi
     /// <summary>The server's <c>notifications/elicitation/complete</c>: tell the session that waited for it.</summary>
     public async ValueTask OnCompleteAsync(string server, JsonRpcNotification notification)
     {
-        string? id = null;
+        string? id;
         try
         {
             id = notification.Params?.Deserialize<ElicitationCompleteNotificationParams>(McpJsonUtilities.DefaultOptions)?.ElicitationId;
         }
         catch (JsonException)
         {
-        }
-        if (string.IsNullOrWhiteSpace(id) || !_pending.TryRemove((server, id), out var pending))
             return;
-        if (time.GetUtcNow() - pending.At > Lifetime)
+        }
+        if (string.IsNullOrWhiteSpace(id) || !_pending.TryRemove((server, id), out var pending) || time.GetUtcNow() - pending.At > Lifetime)
             return;
         logger.LogInformation("MCP server {Server} reports the user finished step {Id}", server, id);
         await events.SendAsync(pending.Session, "answer",
@@ -75,12 +74,10 @@ internal sealed class McpUrlSteps(PushService push, HostEvents events, TimeProvi
             $"Step {id} on {server}", CancellationToken.None);
     }
 
+    // Expired steps go, and the oldest beyond the capacity.
     private void Forget(DateTimeOffset now)
     {
-        foreach (var (key, value) in _pending)
-            if (now - value.At > Lifetime)
-                _pending.TryRemove(key, out _);
-        foreach (var key in _pending.OrderBy(p => p.Value.At).Take(Math.Max(0, _pending.Count - Capacity)).Select(p => p.Key).ToList())
+        foreach (var key in _pending.OrderBy(p => p.Value.At).Where((p, i) => now - p.Value.At > Lifetime || i < _pending.Count - Capacity).Select(p => p.Key).ToList())
             _pending.TryRemove(key, out _);
     }
 }
