@@ -24,6 +24,10 @@
           "Downloads": { "download_file": { "mode": "stash" } }
         }
       },
+      "web": {
+        "Url": "http://web:8080/mcp",
+        "Headers": { "Authorization": "Bearer the web server's Web__ApiKey" }
+      },
       "aggregator": {
         "Url": "https://aggregator.example.com/mcp",
         "TrustAnnotations": false,
