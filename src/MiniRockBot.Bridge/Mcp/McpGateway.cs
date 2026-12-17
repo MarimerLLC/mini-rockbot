@@ -41,7 +41,7 @@ public sealed record McpPromptRequest(string? Server, string? Name = null, JsonE
 /// <summary>Search and call across the connected servers: what the Host's tools reach.</summary>
 internal sealed class McpGateway(
     McpServerConnections connections, McpConnector connector, McpOAuth oauth, A2A.A2AAgents agents, ApprovalStore approvals, PushService push, Operations.TaskOperations operations,
-    McpFiles files, IOptionsMonitor<BridgeOptions> options, TimeProvider time, ILogger<McpGateway> logger)
+    McpFiles files, McpUrlSteps urlSteps, IOptionsMonitor<BridgeOptions> options, TimeProvider time, ILogger<McpGateway> logger)
 {
     /// <summary>Why a server is not connected.</summary>
     private string NotConnectedReason(string name) =>
@@ -415,10 +415,9 @@ internal sealed class McpGateway(
                 $"MCP server '{server.Name}' rejected the call to {toolName}: {ex.Message}\n" +
                 $"Its input schema: {tool.ProtocolTool.InputSchema.GetRawText()}"), null);
         }
-        catch (McpProtocolException ex) when (ex.ErrorCode == McpErrorCode.UrlElicitationRequired)
+        catch (UrlElicitationRequiredException ex)
         {
-            return (McpCallResponse.Fail("rejected",
-                $"MCP server '{server.Name}' needs the user to open a link before {toolName} can run, which mini-rockbot does not support yet."), null);
+            return (urlSteps.Required(server.Name, toolName, request.Session, ex), null);
         }
         catch (McpProtocolException ex)
         {
