@@ -83,6 +83,12 @@ internal sealed class McpHarness : IAsyncDisposable
             .WithTools<HarnessTools>()
             .WithTools(Watchable ? Watches.Tools() : [])
             .WithResources(Watchable ? Watches.Resources() : [])
+            // A prompt, served alongside the watchable resources.
+            .WithPrompts(Watchable ? [McpServerPrompt.Create(
+                [System.ComponentModel.Description("Review a change.")] (
+                    [System.ComponentModel.Description("The language.")] string language) =>
+                    new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.User, $"Review this {language} change for bugs."),
+                new McpServerPromptCreateOptions { Name = "review" })] : [])
             // research runs as a task when the client asks for one; every other tool answers at once.
             // A new store per start: a restarted server has forgotten its tasks.
             .WithTasks(new InMemoryMcpTaskStore { DefaultPollIntervalMs = 20 }, o => o.ExecutionModeSelector = r =>
