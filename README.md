@@ -1,5 +1,10 @@
 # Mini-RockBot
 
+> **Moved.** Mini-RockBot became RockBot v2 and now lives on the `main` branch of
+> [MarimerLLC/rockbot](https://github.com/MarimerLLC/rockbot), with this repository's full history
+> (merged in [rockbot#961](https://github.com/MarimerLLC/rockbot/pull/961)). This repository is
+> archived and read-only; its issues and pull requests stay here for reference.
+
 An experiment: can an agent be **at least as capable as [RockBot](https://github.com/MarimerLLC/rockbot)**,
 keep its principles, and be far smaller, by letting a capable model do the work RockBot's
 scaffolding does today?
